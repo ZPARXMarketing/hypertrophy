@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hypertrophy</title>
+<meta name="description" content="Log workouts fast and beat last time: progressive overload, weekly volume and cardio tracking.">
+<meta name="theme-color" content="#fafaf9">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Hypertrophy">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<script>
+  // Legible boot: set the saved theme before first paint so it never flashes.
+  try {
+    var p = JSON.parse(localStorage.getItem('legible.prefs.v1') || '{}');
+    var dark = matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.setAttribute('data-theme', p.theme && p.theme !== 'system' ? p.theme : (dark ? 'dark' : 'light'));
+  } catch (e) {}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@300..700&display=swap">
+<link rel="stylesheet" href="vendor/legible/tokens.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app" aria-live="off"></div>
+
+<div id="rest" class="rest" hidden role="timer" aria-live="polite">
+  <div class="rest__in">
+    <span class="rest__label">Rest</span>
+    <span class="rest__time num">0:00</span>
+    <span class="rest__btns">
+      <button class="btn btn--sq" data-rest="-15" aria-label="15 seconds less">−15</button>
+      <button class="btn btn--sq" data-rest="15" aria-label="15 seconds more">+15</button>
+      <button class="btn" data-rest="skip">Skip</button>
+    </span>
+  </div>
+  <span class="rest__bar"><span class="rest__fill"></span></span>
+</div>
+
+<nav class="tabs" aria-label="Sections">
+  <button data-t="today"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10h2v4H3zM19 10h2v4h-2zM5 7h3v10H5zM16 7h3v10h-3zM8 11h8v2H8z"/></svg><span class="tabs__label">Today</span></button>
+  <button data-t="history"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v2H4zM4 11h16v2H4zM4 17h10v2H4z"/></svg><span class="tabs__label">History</span></button>
+  <button data-t="progress"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16v2H4zM5 15l4-5 4 3 6-8 1.6 1.2-7.2 9.6-4-3-2.8 3.6z"/></svg><span class="tabs__label">Progress</span></button>
+  <button data-t="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9v2H4zM17 6h3v2h-3zM13 4h4v6h-4zM4 16h3v2H4zM11 16h9v2h-9zM7 14h4v6H7z"/></svg><span class="tabs__label">Settings</span></button>
+</nav>
+
+<div id="sheet" class="sheet" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<legible-reader target="body" presets="all" load-fonts></legible-reader>
+<script src="vendor/legible/legible-reader.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
