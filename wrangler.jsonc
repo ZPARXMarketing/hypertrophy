@@ -1,0 +1,6 @@
+// Cloudflare Workers static assets: serves the app files as they are, no build step.
+{
+  "name": "hypertrophy",
+  "compatibility_date": "2025-09-01",
+  "assets": { "directory": "." }
+}
