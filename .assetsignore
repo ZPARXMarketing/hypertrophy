@@ -9,3 +9,4 @@ wrangler.jsonc
 README.md
 .wrangler
 tools
+worker.js

@@ -13,6 +13,10 @@ A workout logger built to make progressive overload automatic. It's an installab
 - **History.** Every workout can be edited or deleted. Each exercise has a chart of its estimated 1RM.
 - **Backup.** Export and import a JSON file from Settings.
 - **Body map.** A front and back view of 14 muscle groups, coloured by recovery. Each checked set heats the muscles an exercise works: one set of a main exercise is yellow, two orange, three red, and helper muscles get half. Heat falls in a straight line, so a red muscle turns blue after the recovery window (3 days by default, changeable in Settings and per muscle). Every muscle has a live cooldown timer, and the map lists the muscles that are ready and longest since trained.
+- **Plans.** Four ready-made plans (full body 3 days and upper/lower 4 days, each for a full gym or no equipment) with every exercise picked: press Start and follow it. Or build your own long-term plan: goal, training days, 4–16 weeks and a session style (full body, upper/lower, push/pull/legs). Its sessions name muscle groups, and you pick an exercise for each as you go. The Schedule shows every week; missed days don't skip a session.
+- **Intensity.** Light, Moderate or Hard sets the number of sets per plan exercise (2, 3 or 4) and how close to failure to go.
+- **Bonus sets.** Finish with every set done and the app offers an extra set for each of the day's muscles that isn't red yet.
+- **Accounts.** Start as a guest (data stays in the browser). Create an account at any time and everything the guest logged is saved to it, then synced across devices. Works offline and syncs when back online.
 - **Exercise library.** Tap a muscle to see every exercise for it that your equipment allows, with start and finish photos that alternate to show the movement, the muscles it works and the steps. Set equipment from the Body tab or Settings (No equipment, Home, Full gym, or pick items).
 
 The starter routine is a 4-day upper/lower split (Upper A, Lower A, Upper B, Lower B) plus a Cardio routine. The exercise library is preloaded, and everything can be edited.
@@ -23,13 +27,18 @@ The app uses the [Legible design system](https://github.com/ZPARXMarketing/Legib
 
 ## Data
 
-Everything is stored in `localStorage` on the device (key `hypertrophy.v1`). There is no account and no sync, so export a backup now and then.
+Everything is stored in `localStorage` on the device (key `hypertrophy.v1`). Signed-in users also keep a copy in Cloudflare D1, synced by `worker.js`: one gzipped JSON copy per account with a revision number. When two devices both change data, the copies are merged: lists are joined by id, the device's own changes win, and deletions are kept as tombstones so they don't come back.
+
+### Accounts server
+
+`worker.js` handles `/api/*` (sign up, sign in, sign out, data, change password, delete account) and serves everything else as static files. Passwords are hashed with PBKDF2-SHA256 (100,000 iterations). Sessions use an HttpOnly cookie, and only a hash of the token is stored. Sign-in locks for 15 minutes after 10 wrong passwords. The tables are created on first use. The D1 database (`hypertrophy-accounts`) has no id in `wrangler.jsonc`, so wrangler creates it on the first deploy. There is no password reset by email yet.
 
 ## Run locally
 
 ```bash
 npm start      # serves on http://localhost:8080
 npm test       # unit tests for the training logic
+npx wrangler dev   # app + accounts API with a local database, on http://localhost:8787
 ```
 
 ## Files
@@ -40,6 +49,9 @@ npm test       # unit tests for the training logic
 | `app.js` | Screens, state and events |
 | `logic.js` | Pure training logic: progression, PRs, trends, weekly stats |
 | `data.js` | Starter exercises and routines |
+| `plan.js` | Ready-made plans, custom splits, schedule, intensity, bonus sets |
+| `sync.js` | Account sync: merge and API calls |
+| `worker.js` | Cloudflare Worker: accounts API on D1 |
 | `body.js` | Muscle regions, recovery heat, equipment, no-equipment extras |
 | `bodymap.js` | Body outlines for the map |
 | `library.json` | 750 exercises, built by `tools/build-library.py` |

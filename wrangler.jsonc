@@ -1,6 +1,10 @@
-// Cloudflare Workers static assets: serves the app files as they are, no build step.
+// Cloudflare Worker: static assets from the repo root, with /api/* handled by worker.js (accounts).
+// The D1 database has no id here on purpose: wrangler creates it on the first deploy
+// (automatic provisioning) and finds it by name after that.
 {
   "name": "hypertrophy",
+  "main": "worker.js",
   "compatibility_date": "2025-09-01",
-  "assets": { "directory": "." }
+  "assets": { "directory": ".", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "hypertrophy-accounts" }]
 }
