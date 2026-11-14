@@ -8,3 +8,4 @@ package-lock.json
 wrangler.jsonc
 README.md
 .wrangler
+tools
