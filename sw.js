@@ -1,7 +1,7 @@
 // Offline shell. Bump VERSION whenever a shipped file changes so phones pick up the new build.
-const VERSION = 'hyp-v1';
+const VERSION = 'hyp-v2';
 const SHELL = [
-  './', 'index.html', 'app.css', 'app.js', 'logic.js', 'data.js', 'manifest.webmanifest',
+  './', 'index.html', 'app.css', 'app.js', 'logic.js', 'data.js', 'body.js', 'bodymap.js', 'library.json', 'manifest.webmanifest',
   'vendor/legible/tokens.css', 'vendor/legible/legible-reader.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
 ];
@@ -18,7 +18,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
-  const cacheable = url.origin === location.origin || url.hostname.endsWith('fonts.googleapis.com') || url.hostname.endsWith('fonts.gstatic.com');
+  // Exercise photos (jsDelivr) are cached as they are viewed, so anything opened once works offline.
+  const cacheable = url.origin === location.origin || url.hostname.endsWith('fonts.googleapis.com') || url.hostname.endsWith('fonts.gstatic.com') || url.hostname === 'cdn.jsdelivr.net';
   if (!cacheable) return;
   e.respondWith(caches.open(VERSION).then(async (cache) => {
     const hit = await cache.match(e.request, { ignoreSearch: url.origin === location.origin });

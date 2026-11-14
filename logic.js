@@ -115,7 +115,7 @@ export const localDate = (d) => {
 // Completed working sets per muscle, plus cardio minutes, for the week starting `start`.
 export function weekStats(sessions, exById, start) {
   const sets = Object.fromEntries(MUSCLES.map((m) => [m, 0]));
-  let cardioMin = 0, count = 0, vol = 0;
+  let cardioMin = 0, count = 0, vol = 0, setCount = 0;
   for (const s of sessions) {
     if (weekStart(s.date) !== start) continue;
     count++;
@@ -124,11 +124,12 @@ export function weekStats(sessions, exById, start) {
       if (!ex) continue;
       if (e.cardio) { if (e.cardio.done) cardioMin += Number(e.cardio.min) || 0; continue; }
       const n = workingSets(e).length;
+      setCount += n;
       if (ex.muscle in sets) sets[ex.muscle] += n;
       vol += volume(e);
     }
   }
-  return { sets, cardioMin, count, volume: vol };
+  return { sets, setCount, cardioMin, count, volume: vol };
 }
 
 // Daily weigh-ins smoothed with a trailing 7-day average.

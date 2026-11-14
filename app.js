@@ -1,8 +1,13 @@
 import { EXERCISES, ROUTINES } from './data.js';
 import {
-  MUSCLES, e1rm, score, workingSets, bestE1rm, volume, exerciseHistory, suggest, suggestCardio,
+  e1rm, score, workingSets, bestE1rm, volume, exerciseHistory, suggest, suggestCardio,
   compare, findPRs, trend, weekStart, localDate, weekStats, bodyTrend,
 } from './logic.js';
+import {
+  REGIONS, REGION, UNTRACKED_BY_DEFAULT, STARTER_LIB, hitsOf, EQUIPMENT, EQUIP_NAME, PRESETS, equipLabel, exercisesFor,
+  workEvents, recovery, isDue, statusOf, heatColor, RAMP_CSS, shortLeft, longLeft, regionSets, EXTRAS,
+} from './body.js';
+import { FIGURE } from './bodymap.js';
 
 // ---------- state ----------
 const KEY = 'hypertrophy.v1';
@@ -13,13 +18,13 @@ const fresh = () => ({
   sessions: [],
   body: [],
   active: null,
-  settings: { unit: 'lb', rest: 120, target: 10, rir: true },
+  settings: { unit: 'lb', rest: 120, target: 10, rir: true, equip: null, recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
 });
 
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...fresh(), ...JSON.parse(raw) };
+    if (raw) { const d = JSON.parse(raw), f = fresh(); return { ...f, ...d, settings: { ...f.settings, ...d.settings } }; }
   } catch { /* storage blocked or corrupt: start clean */ }
   return fresh();
 }
@@ -32,7 +37,7 @@ function save() {
 }
 navigator.storage?.persist?.().catch(() => {});
 
-const ui = { stack: [{ tab: 'today' }], filter: '', confirm: null };
+const ui = { stack: [{ tab: 'today' }], filter: '', confirm: null, prevHeat: null, libFilter: 'p', editHits: null };
 const view = () => ui.stack[ui.stack.length - 1];
 const go = (v) => { ui.stack.push(v); render(true); };
 const back = () => { if (ui.stack.length > 1) ui.stack.pop(); render(true); };
@@ -231,10 +236,242 @@ function bars(items, { target } = {}) {
   }).join('')}</ul>`;
 }
 
+// ---------- body map ----------
+const IMG_BASE = 'https://cdn.jsdelivr.net/gh/yuhonas/free-exercise-db@f00c92c7dcf1216a928a52c3706c7ce8e2f71ed5/exercises/';
+const img = (id, n) => `${IMG_BASE}${encodeURIComponent(id)}/${n}.jpg`;
+let LIB = null, LIB_BY = {}, libLoading = null;
+function loadLib() {
+  libLoading ||= fetch('library.json').then((r) => r.json()).then((d) => {
+    LIB = [...d, ...EXTRAS].sort((a, b) => a.n.localeCompare(b.n));
+    LIB_BY = Object.fromEntries(LIB.map((x) => [x.id, x]));
+    render();
+  }).catch(() => { libLoading = null; });
+  return libLoading;
+}
+const libIdOf = (ex) => ex?.lib || STARTER_LIB[ex?.id] || null;
+const equip = () => S.settings.equip || ['bw'];
+const tracked = (r) => !S.settings.untracked.includes(r);
+const hoursFor = (r) => S.settings.regionH[r] || S.settings.recoveryH;
+const LEVEL = ['', 'Beginner', 'Intermediate', 'Advanced'];
+const daysTxt = (h) => `${num(h / 24)} ${h === 24 ? 'day' : 'days'}`;
+
+let heatCache = null;
+function heatNow() {
+  // Cached for one render pass; the ticker clears it.
+  heatCache ||= recovery(workEvents(S.sessions, S.active, exById()), { hours: hoursFor });
+  return heatCache;
+}
+
+let figN = 0;
+// One side of the body. `heat` colours by recovery; `hits` colours by what an exercise works.
+function figure(side, { heat, hits, sel, ignite = [], label = '' } = {}) {
+  const F = FIGURE[side], id = `g${++figN}`, now = Date.now();
+  const sil = Object.values(F).flat().map((p) => `<polygon points="${p}"/>`).join('');
+  let glow = '';
+  const parts = Object.entries(F).map(([r, polys]) => {
+    const poly = polys.map((p) => `<polygon points="${p}"/>`).join('');
+    if (r.startsWith('_')) return `<g class="deco">${poly}</g>`;
+    let h = 0, c = 'var(--b-idle)', cls = 'm', aria = REGION[r].name;
+    if (hits) {
+      const role = hits.p.includes(r) ? 1 : hits.s.includes(r) ? 0.62 : hits.t?.includes(r) ? 0.34 : 0;
+      if (role) { h = role; c = heatColor(role); }
+    } else if (heat) {
+      const st = heat[r];
+      if (!tracked(r)) cls += ' is-off';
+      else {
+        h = st.heat; c = heatColor(h);
+        if (isDue(st, now)) cls += ' is-due';
+        if (ignite.includes(r)) cls += ' ignite';
+      }
+      aria += `, ${tracked(r) ? (st.heat > 0 ? `ready in ${shortLeft(st.left)}` : statusOf(st, now).toLowerCase()) : 'not tracked'}`;
+    }
+    if (sel === r) cls += ' is-sel';
+    if (h > 0.05) glow += `<g style="--c:${c};opacity:${Math.min(1, 0.25 + h)}">${poly}</g>`;
+    const act = hits ? '' : ` data-a="muscle" data-id="${r}" role="button" tabindex="0" aria-label="${esc(aria)}"`;
+    return `<g class="${cls}" style="--c:${c}"${act}>${poly}</g>`;
+  }).join('');
+  return `<svg class="fig" viewBox="-4 -3 108 228" role="group" aria-label="${esc(label)}">
+    <defs><filter id="${id}" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.4"/></filter></defs>
+    <g class="sil">${sil}</g><g class="glow" filter="url(#${id})">${glow}</g>${parts}</svg>`;
+}
+const figs = (opts, cls = '') => `<div class="figs ${cls}">
+  <figure>${figure('front', { ...opts, label: 'Front of body' })}<figcaption>Front</figcaption></figure>
+  <figure>${figure('back', { ...opts, label: 'Back of body' })}<figcaption>Back</figcaption></figure></div>`;
+
+// Cooldown ring: the coloured arc is the heat still to clear.
+function ring(st, size = 64, live = false) {
+  const r = 26, C = 2 * Math.PI * r, h = st.heat, c = heatColor(h);
+  return `<span class="ring" style="--c:${c};width:${size}px;height:${size}px">
+    <svg viewBox="0 0 64 64" aria-hidden="true"><circle class="ring__track" cx="32" cy="32" r="${r}"/>
+    ${h > 0 ? `<circle class="ring__arc" cx="32" cy="32" r="${r}" stroke-dasharray="${(h * C).toFixed(1)} ${C.toFixed(1)}"/>` : ''}</svg>
+    <span class="ring__txt num" ${h > 0 ? `data-left="${Math.round(st.readyAt)}" data-fmt="${live ? 'long' : 'short'}"` : ''}>${h > 0 ? (live ? longLeft(st.left) : shortLeft(st.left)) : '✓'}</span></span>`;
+}
+
+function hitNext(heat, now) {
+  return REGIONS.filter((r) => tracked(r.id) && heat[r.id].heat === 0)
+    .sort((a, b) => (heat[a.id].last || 0) - (heat[b.id].last || 0)).slice(0, 4);
+}
+
+function viewBody() {
+  const heat = heatNow(), now = Date.now();
+  const list = REGIONS.filter((r) => tracked(r.id));
+  const ready = list.filter((r) => heat[r.id].heat === 0).length;
+  const covered = list.filter((r) => heat[r.id].last && now - heat[r.id].last <= heat[r.id].window).length;
+  const soon = list.filter((r) => heat[r.id].heat > 0).sort((a, b) => heat[a.id].left - heat[b.id].left)[0];
+  const ignite = ui.prevHeat ? REGIONS.filter((r) => heat[r.id].heat - (ui.prevHeat[r.id] ?? 0) > 0.04).map((r) => r.id) : [];
+  ui.prevHeat = Object.fromEntries(REGIONS.map((r) => [r.id, heat[r.id].heat]));
+  const next = hitNext(heat, now);
+  const tiles = [...REGIONS].sort((a, b) => (tracked(b.id) - tracked(a.id)) || (heat[b.id].left - heat[a.id].left));
+  const eqBtn = `<button class="btn btn--quiet eq-btn" data-a="go-equip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10h2v4H2zM20 10h2v4h-2zM4 7h3v10H4zM17 7h3v10h-3zM7 11h10v2H7z"/></svg>${esc(equipLabel(equip()))}</button>`;
+  return `${header('Body', { action: eqBtn })}
+  <main class="wrap stack">
+    ${S.settings.equip ? '' : `<section class="card stack-s callout"><h2 class="h-sec">What can you train with?</h2>
+      <p class="muted small">Exercise lists only show what you can do. Change it any time.</p>
+      <div class="row">${PRESETS.map((p) => `<button class="btn ${p.id === 'gym' ? 'btn--primary' : ''}" data-a="equip-preset" data-id="${p.id}">${esc(p.name)}</button>`).join('')}
+      <button class="btn btn--quiet" data-a="go-equip">Pick items</button></div></section>`}
+    <section class="stage" aria-label="Muscle recovery map">
+      <div class="stage__stats">
+        <div><span class="stage__big num">${ready}<small>/${list.length}</small></span><span class="stage__lbl">Ready to train</span></div>
+        <div><span class="stage__big num">${covered}<small>/${list.length}</small></span><span class="stage__lbl">Hit in last ${daysTxt(S.settings.recoveryH)}</span></div>
+        <div><span class="stage__big stage__soon">${soon ? `<span data-left="${Math.round(heat[soon.id].readyAt)}" data-fmt="short" class="num">${shortLeft(heat[soon.id].left)}</span>` : 'All set'}</span><span class="stage__lbl">${soon ? `Until ${esc(soon.name)} is ready` : 'Every muscle ready'}</span></div>
+      </div>
+      ${figs({ heat, ignite })}
+      <div class="legend" aria-hidden="true"><span>Ready</span><span class="legend__bar" style="background:${RAMP_CSS}"></span><span>Just worked</span></div>
+      <p class="stage__hint">Tap a muscle for its exercises</p>
+    </section>
+    ${next.length ? `<section class="stack-s"><div class="sec-head"><h2 class="h-sec">Hit next</h2><span class="muted small">Ready, and longest since trained</span></div>
+      <div class="row">${next.map((r) => `<button class="btn chip-btn ${isDue(heat[r.id], now) ? 'is-due' : ''}" data-a="muscle" data-id="${r.id}"><span class="dot" style="--c:${heatColor(0)}"></span>${esc(r.name)}<span class="muted small">${heat[r.id].last ? daysAgo(heat[r.id].last) : 'never'}</span></button>`).join('')}</div></section>` : ''}
+    <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Cooldowns</h2><span class="muted small">Each set heats a muscle; about 3 hard sets is red</span></div>
+      <ul class="tiles">${tiles.map((r) => {
+        const st = heat[r.id], on = tracked(r.id);
+        return `<li><button class="tile ${on ? '' : 'is-off'} ${on && isDue(st, now) ? 'is-due' : ''}" data-a="muscle" data-id="${r.id}">${ring(on ? st : { heat: 0 })}
+          <span class="tile__name">${esc(r.name)}</span><span class="tile__st">${on ? esc(statusOf(st, now)) : 'Not tracked'}</span></button></li>`;
+      }).join('')}</ul></section>
+  </main>`;
+}
+
+function viewMuscle(id) {
+  const r = REGION[id];
+  if (!r) return viewBody();
+  if (!LIB) loadLib();
+  const heat = heatNow(), st = heat[id], now = Date.now(), on = tracked(id);
+  const H = hoursFor(id), custom = !!S.settings.regionH[id];
+  const all = LIB ? exercisesFor(LIB, id, equip()) : [];
+  const main = all.filter((x) => x.p.includes(id)), helps = all.filter((x) => !x.p.includes(id));
+  const shown = ui.libFilter === 's' ? helps : main;
+  const row = (x) => `<li class="exrow"><button class="card exrow__main" data-a="lib" data-id="${esc(x.id)}">
+      ${x.img ? `<img class="thumb" crossorigin="anonymous" loading="lazy" decoding="async" src="${img(x.id, 0)}" alt="">` : `<span class="thumb thumb--fig">${figure(['traps', 'lats', 'lowerback', 'glutes', 'hamstrings', 'triceps'].includes(x.p[0]) ? 'back' : 'front', { hits: x })}</span>`}
+      <span class="exrow__txt"><b>${esc(x.n)}</b><span class="muted small">${esc(EQUIP_NAME[x.e])} · ${LEVEL[x.l]}</span></span></button>
+    ${S.active ? `<button class="btn btn--sq exrow__add" data-a="lib-add" data-id="${esc(x.id)}" aria-label="Add ${esc(x.n)} to workout">+</button>` : ''}</li>`;
+  return `${header(esc(r.name), { backBtn: true })}
+  <main class="wrap stack">
+    <section class="stage stage--muscle">
+      ${figs({ heat, sel: id }, 'figs--mini')}
+      <div class="hero">
+        ${on ? ring(st, 148, true) : ring({ heat: 0 }, 148)}
+        <span class="hero__st">${on ? esc(statusOf(st, now)) : 'Not tracked'}</span>
+        <span class="hero__sub">${st.heat > 0 ? `Ready ${esc(fmtDate(st.readyAt, { weekday: 'short' }))} ${esc(fmtTime(st.readyAt))}` : st.last ? `Last trained ${daysAgo(st.last)}` : 'No sets logged yet'}</span>
+      </div>
+    </section>
+    <section class="card stack-s">
+      <div class="sec-head"><h2 class="h-sec">Recovery time</h2>${custom ? `<button class="btn btn--quiet" data-a="rh-reset" data-id="${id}">Use default (${daysTxt(S.settings.recoveryH)})</button>` : '<span class="muted small">Default</span>'}</div>
+      <div class="stepper" role="group" aria-label="Recovery time"><button class="btn btn--sq" data-a="rh" data-id="${id}" data-d="-12" aria-label="Half a day less">−</button><span class="num stepper__v">${daysTxt(H)}</span><button class="btn btn--sq" data-a="rh" data-id="${id}" data-d="12" aria-label="Half a day more">+</button></div>
+      <label class="toggle"><input type="checkbox" data-f="track" data-id="${id}" ${on ? 'checked' : ''} id="track-${id}"><span>Track ${esc(r.name.toLowerCase())} on the map and in “Ready to train”</span></label>
+    </section>
+    <section class="stack-s">
+      <div class="sec-head"><h2 class="h-sec">Exercises</h2><button class="btn btn--quiet" data-a="go-equip">${esc(equipLabel(equip()))}</button></div>
+      <div class="seg" role="group" aria-label="Which exercises">
+        <button class="seg__b ${ui.libFilter !== 's' ? 'is-on' : ''}" aria-pressed="${ui.libFilter !== 's'}" data-a="lib-filter" data-v="p">Main target (${main.length})</button>
+        <button class="seg__b ${ui.libFilter === 's' ? 'is-on' : ''}" aria-pressed="${ui.libFilter === 's'}" data-a="lib-filter" data-v="s">Also works it (${helps.length})</button></div>
+      ${!LIB ? '<p class="muted">Loading exercises…</p>' : shown.length ? `<ul class="list">${shown.map(row).join('')}</ul>`
+        : `<div class="card empty"><p>Nothing here for ${esc(equipLabel(equip()).toLowerCase())}. Add equipment to see more.</p><button class="btn" data-a="go-equip">Change equipment</button></div>`}
+    </section>
+  </main>`;
+}
+
+function viewLib(id) {
+  if (!LIB) { loadLib(); return `${header('Exercise', { backBtn: true })}<main class="wrap"><p class="muted">Loading…</p></main>`; }
+  const x = LIB_BY[id];
+  if (!x) return viewBody();
+  const hits = { p: x.p, s: x.s, t: [] };
+  const regs = (ids) => ids.map((r) => `<button class="btn chip-btn" data-a="muscle" data-id="${r}"><span class="dot" style="--c:${heatColor(x.p.includes(r) ? 1 : 0.62)}"></span>${esc(REGION[r].name)}</button>`).join('');
+  return `${header(esc(x.n), { backBtn: true })}
+  <main class="wrap stack">
+    ${x.img ? `<button class="flip" data-a="flip" aria-label="Pause or play the movement"><img crossorigin="anonymous" src="${img(x.id, 0)}" alt="${esc(x.n)}: start position"><img class="flip__b" crossorigin="anonymous" src="${img(x.id, 1)}" alt="${esc(x.n)}: end position">
+      <span class="flip__lbl" aria-hidden="true"><span>Start</span><span>Finish</span></span></button>`
+      : `<div class="card noimg"><p class="muted small">No photos for this one. Follow the steps below.</p></div>`}
+    <div class="row"><span class="chip">${esc(EQUIP_NAME[x.e])}</span><span class="chip">${LEVEL[x.l]}</span><span class="chip">${esc(x.c[0].toUpperCase() + x.c.slice(1))}</span></div>
+    <section class="stage stage--hits"><h2 class="h-sec">What it works</h2>${figs({ hits }, 'figs--mini')}
+      <div class="stack-s"><div class="row"><span class="small stage__k">Main</span>${regs(x.p)}</div>${x.s.length ? `<div class="row"><span class="small stage__k">Helps</span>${regs(x.s)}</div>` : ''}</div></section>
+    <section class="card stack-s"><h2 class="h-sec">How to do it</h2><ol class="steps">${x.how.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></section>
+    <button class="btn btn--primary btn--block" data-a="lib-add" data-id="${esc(x.id)}">${S.active ? 'Add to workout' : 'Start a workout with this'}</button>
+    ${x.img ? '<p class="muted small center">Photos: free-exercise-db (public domain)</p>' : ''}
+  </main>`;
+}
+
+function viewEquip() {
+  const on = new Set(equip());
+  return `${header('Equipment', { backBtn: true })}
+  <main class="wrap stack">
+    <p class="muted">Set what you can use before a workout. Exercise lists only show moves you can do with it.</p>
+    <div class="seg seg--wrap" role="group" aria-label="Presets">${PRESETS.map((p) => {
+      const is = S.settings.equip && p.equip.length === on.size && p.equip.every((e) => on.has(e));
+      return `<button class="seg__b ${is ? 'is-on' : ''}" aria-pressed="${!!is}" data-a="equip-preset" data-id="${p.id}">${esc(p.name)}</button>`;
+    }).join('')}</div>
+    <section class="card stack-s">${EQUIPMENT.map((e) => `<label class="toggle"><input type="checkbox" data-f="equip" data-id="${e.id}" ${on.has(e.id) ? 'checked' : ''} ${e.always ? 'disabled' : ''} id="eq-${e.id}"><span>${esc(e.name)}${e.always ? ' <span class="muted small">(always on)</span>' : ''}</span></label>`).join('')}</section>
+    <button class="btn btn--primary btn--block" data-a="back">Done</button>
+  </main>`;
+}
+
+// A library exercise as one of the user's exercises: reuse the starter or an earlier copy.
+function ensureExercise(libId) {
+  const x = LIB_BY[libId];
+  const have = S.exercises.find((e) => libIdOf(e) === libId);
+  if (have) return have;
+  const bw = ['bw', 'bar', 'band'].includes(x.e);
+  const ex = {
+    id: `lib:${libId}`, name: x.n, muscle: REGION[x.p[0]]?.name || 'Other', kind: 'weight',
+    repMin: bw ? 8 : 8, repMax: bw ? 15 : 12, inc: 5, rest: 90, bw, hits: { p: x.p, s: x.s, t: [] }, lib: libId,
+  };
+  S.exercises.push(ex);
+  return ex;
+}
+
+function addLibToWorkout(libId) {
+  const ex = ensureExercise(libId);
+  if (!S.active) {
+    const now = new Date().toISOString();
+    S.active = { id: uid(), name: 'Workout', routineId: null, date: now, note: '', rest: null, entries: [] };
+    keepAwake(true);
+  }
+  S.active.entries.push(newEntry(ex, 3, S.active.date));
+  save(); tab('today'); toast(`${ex.name} added. Check off sets to heat it up.`);
+  setTimeout(() => scrollTo(0, document.body.scrollHeight), 0);
+}
+
+// Coloured dots for what an exercise works, in the muscle's current heat.
+function hitLine(ex) {
+  const h = hitsOf(ex), heat = heatNow();
+  if (!h.p.length) return '';
+  const dot = (r, cls) => `<button class="hitdot ${cls}" data-a="muscle" data-id="${r}"><span class="dot" style="--c:${heatColor(heat[r].heat)}"></span>${esc(REGION[r].name)}</button>`;
+  return `<p class="hitline">${h.p.map((r) => dot(r, '')).join('')}${h.s.map((r) => dot(r, 'is-s')).join('')}</p>`;
+}
+
 // ---------- views ----------
 const header = (title, { backBtn = false, action = '' } = {}) => `<header class="top"><div class="top__in">
   ${backBtn ? '<button class="btn btn--quiet back" data-a="back" aria-label="Back"><span aria-hidden="true">‹</span> Back</button>' : ''}
   <h1 class="top__title">${title}</h1>${action}</div></header>`;
+
+function bodyCard() {
+  const heat = heatNow(), list = REGIONS.filter((r) => tracked(r.id));
+  const ready = list.filter((r) => heat[r.id].heat === 0).length, next = hitNext(heat, Date.now());
+  return `<section class="stage stage--card"><button class="stage__link" data-a="tab" data-t="body">
+      <span class="figs figs--tiny" aria-hidden="true">${figure('front', { heat })}${figure('back', { heat })}</span>
+      <span class="stack-s"><span><span class="stage__big num">${ready}<small>/${list.length}</small></span><span class="stage__lbl">muscles ready</span></span>
+      ${next.length ? `<span class="small">Hit next: <b>${esc(next.slice(0, 3).map((r) => r.name).join(', '))}</b></span>` : '<span class="small">Everything is cooling down. Rest or train what’s blue.</span>'}
+      <span class="stage__more small">Open body map ›</span></span></button>
+    <button class="btn btn--quiet stage__eq" data-a="go-equip">Equipment: ${esc(equipLabel(equip()))}</button></section>`;
+}
 
 function viewToday() {
   if (S.active) return viewWorkout(S.active, true);
@@ -242,7 +479,7 @@ function viewToday() {
   const wk = weekStart(Date.now());
   const prevWk = (() => { const d = new Date(wk); d.setDate(d.getDate() - 7); return localDate(d); })();
   const a = weekStats(S.sessions, map, wk), b = weekStats(S.sessions, map, prevWk);
-  const totalSets = (x) => Object.values(x.sets).reduce((t, n) => t + n, 0);
+  const totalSets = (x) => x.setCount;
   const routineCard = (r) => {
     const last = S.sessions.filter((s) => s.routineId === r.id).sort((x, y) => (x.date < y.date ? 1 : -1))[0];
     const names = r.items.map((i) => map[i.exId]?.name).filter(Boolean);
@@ -258,6 +495,7 @@ function viewToday() {
       ${[['Workouts', a.count, b.count], ['Sets', totalSets(a), totalSets(b)], ['Cardio min', a.cardioMin, b.cardioMin]].map(([l, v, p]) => `
       <div class="stat"><span class="stat__label">${l}</span><span class="stat__val num">${num(v)}</span><span class="small muted">Last week ${num(p)}</span></div>`).join('')}
     </section>
+    ${bodyCard()}
     <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Start a workout</h2><button class="btn btn--quiet" data-a="new-routine">New routine</button></div>
       <ul class="list">${S.routines.map(routineCard).join('')}</ul>
       <button class="btn btn--block" data-a="start" data-id="">Empty workout</button>
@@ -274,6 +512,7 @@ function exerciseCard(session, entry, live, idx, count) {
     ${idx > 0 ? `<button class="btn btn--quiet" data-a="entry-up" data-s="${sid}" data-e="${eid}">Move up</button>` : ''}
     ${idx < count - 1 ? `<button class="btn btn--quiet" data-a="entry-down" data-s="${sid}" data-e="${eid}">Move down</button>` : ''}
     <button class="btn btn--quiet" data-a="pick" data-target="swap:${sid}:${eid}">Swap exercise</button>
+    ${libIdOf(ex) ? `<button class="btn btn--quiet" data-a="lib" data-id="${esc(libIdOf(ex))}">How to do it</button>` : ''}
     <button class="btn btn--quiet" data-a="go-ex" data-id="${entry.exId}">Exercise history</button>
     <button class="btn btn--quiet danger" data-a="entry-remove" data-s="${sid}" data-e="${eid}">Remove</button></div></details>`;
 
@@ -310,7 +549,7 @@ function exerciseCard(session, entry, live, idx, count) {
       <td><button class="check ${s.done ? 'is-on' : ''}" data-a="set-done" data-s="${sid}" data-e="${eid}" data-i="${i}" aria-pressed="${!!s.done}" aria-label="Set ${i + 1} done"><span aria-hidden="true">✓</span></button></td></tr>`;
   }).join('');
   return `<article class="card ex" id="e-${eid}">
-    <div class="ex__head"><div><h3 class="h-card">${esc(ex.name)}</h3><p class="muted small">${esc(ex.muscle)} · ${ex.repMin}–${ex.repMax} reps</p></div>${menu}</div>
+    <div class="ex__head"><div><h3 class="h-card">${esc(ex.name)}</h3><p class="muted small">${ex.repMin}–${ex.repMax} reps</p>${hitLine(ex)}</div>${menu}</div>
     ${prev ? `<p class="ex__last"><span class="tag">Last</span> ${esc(fmtDate(prevSession.date))} · ${esc(setsLine(ex, prev))}</p>` : ''}
     ${live ? `<p class="ex__next"><span class="tag tag--accent">Goal</span> ${sg.w != null ? `<b class="num">${esc(ex.bw ? (sg.w > 0 ? `BW+${num(sg.w)}` : 'BW') : num(sg.w))} × ${sg.reps.join('/')}</b> · ` : ''}${esc(sg.text)}${trend(exerciseHistory(S.sessions, entry.exId, { before: session.date })) === 'stalled' ? ' <span class="warn">⚠ Stalled 3 sessions: consider dropping about 10% and building back.</span>' : ''}</p>` : ''}
     <table class="sets"><thead><tr><th>Set</th><th>${ex.bw ? `+${unit()}` : unit()}</th><th>Reps</th>${showRir ? '<th><abbr title="Reps in reserve">RIR</abbr></th>' : ''}<th><span class="sr">Done</span></th></tr></thead><tbody>${rows}</tbody></table>
@@ -396,8 +635,8 @@ function viewProgress() {
   const twoWk = (() => { if (!lastBt) return null; const d = new Date(lastBt.date + 'T12:00'); d.setDate(d.getDate() - 14); return [...bt].reverse().find((x) => x.date <= localDate(d)); })();
   return `${header('Progress')}<main class="wrap stack">
     <section class="card stack-s"><div class="sec-head"><h2 class="h-sec">Sets per muscle this week</h2><span class="muted small">Target ${target}</span></div>
-      ${bars(MUSCLES.map((m) => ({ label: m, v: st.sets[m] })), { target })}
-      <p class="muted small">Counts every checked-off set. Change the weekly target in Settings.</p></section>
+      ${(() => { const rs = regionSets(S.sessions, map, (d) => weekStart(d) === wk); return bars(REGIONS.filter((r) => tracked(r.id)).map((r) => ({ label: r.name, v: rs[r.id] })), { target }); })()}
+      <p class="muted small">A set counts 1 for the muscle it targets and ½ for muscles that help. Change the weekly target in Settings.</p></section>
 
     <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Lifts</h2>${stalled ? `<span class="warn small">⚠ ${stalled} stalled</span>` : ''}</div>
       ${lifts.length ? `<ul class="list">${lifts.map(({ ex, h }) => {
@@ -428,6 +667,8 @@ function viewExercise(id) {
   const allTime = !isCardio && h.length ? Math.max(...h.map((x) => bestE1rm(x.entry))) : 0;
   return `${header(esc(ex.name), { backBtn: true, action: `<button class="btn btn--quiet" data-a="edit-ex" data-id="${id}">Edit</button>` })}
   <main class="wrap stack">
+    ${libIdOf(ex) ? `<button class="btn btn--block" data-a="lib" data-id="${esc(libIdOf(ex))}">Photos and how to do it</button>` : ''}
+    ${isCardio ? '' : hitLine(ex)}
     <p class="muted small">${esc(ex.muscle)}${isCardio ? '' : ` · ${ex.repMin}–${ex.repMax} reps · add ${num(ex.inc)} ${unit()} when every set hits ${ex.repMax}`}</p>
     ${h.length ? `<section class="stats">
       <div class="stat"><span class="stat__label">Sessions</span><span class="stat__val num">${h.length}</span></div>
@@ -443,12 +684,21 @@ function viewExercise(id) {
 
 function viewPicker(target) {
   const q = ui.filter.trim().toLowerCase();
-  const groups = [...MUSCLES, 'Cardio'].map((m) => [m, S.exercises.filter((e) => e.muscle === m && (!q || e.name.toLowerCase().includes(q)))]).filter(([, l]) => l.length);
+  const groupOf = (e) => (e.kind === 'cardio' ? 'Cardio' : REGION[hitsOf(e).p[0]]?.name || 'Other');
+  const groups = [...REGIONS.map((r) => r.name), 'Other', 'Cardio'].map((m) => [m, S.exercises.filter((e) => groupOf(e) === m && (!q || e.name.toLowerCase().includes(q)))]).filter(([, l]) => l.length);
+  if (q.length >= 2 && !LIB) loadLib();
+  const mine = new Set(S.exercises.map(libIdOf));
+  const ok = new Set(['bw', ...equip()]);
+  const libHits = q.length >= 2 && LIB ? LIB.filter((x) => ok.has(x.e) && !mine.has(x.id) && x.n.toLowerCase().includes(q)).slice(0, 25) : [];
   return `${header('Add exercise', { backBtn: true, action: `<button class="btn btn--quiet" data-a="edit-ex" data-id="" data-target="${esc(target)}">New</button>` })}
   <main class="wrap stack">
     <label class="field"><span>Search</span><input class="in" type="search" data-f="filter" value="${esc(ui.filter)}" id="pick-q" autocomplete="off"></label>
     <div id="pick-list" class="stack">${groups.map(([m, list]) => `<section class="stack-s"><h2 class="h-sec small-caps">${m}</h2>
-      <ul class="list">${list.map((e) => `<li><button class="card row-btn" data-a="pick-ex" data-id="${e.id}" data-target="${esc(target)}"><span>${esc(e.name)}</span><span class="muted small">${e.kind === 'cardio' ? 'Cardio' : `${e.repMin}–${e.repMax}`}</span></button></li>`).join('')}</ul></section>`).join('') || '<p class="muted">No match. Use New to add it.</p>'}</div>
+      <ul class="list">${list.map((e) => `<li><button class="card row-btn" data-a="pick-ex" data-id="${e.id}" data-target="${esc(target)}"><span>${esc(e.name)}</span><span class="muted small">${e.kind === 'cardio' ? 'Cardio' : `${e.repMin}–${e.repMax}`}</span></button></li>`).join('')}</ul></section>`).join('')}
+      ${libHits.length ? `<section class="stack-s"><h2 class="h-sec small-caps">Exercise library · ${esc(equipLabel(equip()))}</h2>
+        <ul class="list">${libHits.map((x) => `<li><button class="card row-btn" data-a="pick-lib" data-id="${esc(x.id)}" data-target="${esc(target)}"><span>${esc(x.n)}<br><span class="muted small">${esc(x.p.map((r) => REGION[r].name).join(', '))} · ${esc(EQUIP_NAME[x.e])}</span></span><span aria-hidden="true">+</span></button></li>`).join('')}</ul></section>` : ''}
+      ${!groups.length && !libHits.length ? `<p class="muted">${q.length >= 2 && !LIB ? 'Searching the library…' : 'No match. Use New to add it.'}</p>` : ''}
+      ${q.length < 2 ? '<p class="muted small">Type to search 750+ exercises in the library too.</p>' : ''}</div>
   </main>`;
 }
 
@@ -461,6 +711,12 @@ function viewSettings() {
       <label class="field"><span>Default rest (seconds)</span><input class="in num" inputmode="numeric" data-f="set-rest" value="${st.rest}" id="set-rest"><span class="muted small">Used when an exercise has no rest time of its own.</span></label>
       <label class="field"><span>Weekly sets per muscle target</span><input class="in num" inputmode="numeric" data-f="set-target" value="${st.target}" id="set-target"></label>
       <label class="toggle"><input type="checkbox" data-f="set-rir" ${st.rir ? 'checked' : ''} id="set-rir"><span>Log reps in reserve (RIR) on each set</span></label>
+    </section>
+    <section class="card stack-s"><h2 class="h-sec">Recovery</h2>
+      <div class="field"><span>Recovery time after a hard session</span>
+        <div class="stepper" role="group" aria-label="Default recovery time"><button class="btn btn--sq" data-a="rh-default" data-d="-12" aria-label="Half a day less">−</button><span class="num stepper__v">${daysTxt(st.recoveryH)}</span><button class="btn btn--sq" data-a="rh-default" data-d="12" aria-label="Half a day more">+</button></div>
+        <span class="muted small">How long a muscle worked to red takes to turn blue again. Set a different time per muscle on its page.</span></div>
+      <div class="field"><span>Equipment</span><button class="btn" data-a="go-equip">${esc(equipLabel(equip()))}</button></div>
     </section>
     <section class="card stack-s"><h2 class="h-sec">Text and theme</h2><p class="muted small">Font, size, spacing, contrast and six themes, kept readable by the Legible design system.</p>
       <button class="btn" data-a="reader">Open reading settings</button></section>
@@ -490,14 +746,23 @@ function viewRoutine(id) {
   </main>`;
 }
 
+const ROLE_TXT = { p: 'Main', s: 'Helps' };
+function regBtn(r) {
+  const h = ui.editHits || { p: [], s: [] };
+  const role = h.p.includes(r) ? 'p' : h.s.includes(r) ? 's' : '';
+  return `<button type="button" class="regpick__b ${role ? `is-${role}` : ''}" data-a="hit-cycle" data-r="${r}" aria-pressed="${!!role}">${esc(REGION[r].name)}${role ? `<span class="small">${ROLE_TXT[role]}</span>` : ''}</button>`;
+}
+
 function viewExEdit(id, target) {
   const ex = exById()[id] || { id: '', name: '', muscle: 'Chest', kind: 'weight', repMin: 8, repMax: 12, inc: 5, rest: S.settings.rest, bw: false };
+  if (ui.editHitsFor !== id) { const h = hitsOf(ex); ui.editHits = { p: [...h.p], s: [...h.s], t: [...(h.t || [])] }; ui.editHitsFor = id; }
   const used = id && S.sessions.some((s) => s.entries.some((e) => e.exId === id));
   return `${header(id ? 'Edit exercise' : 'New exercise', { backBtn: true })}<main class="wrap">
   <form class="card stack-s" data-form="ex" data-id="${esc(id)}" data-target="${esc(target || '')}">
     <label class="field"><span>Name</span><input class="in" name="name" value="${esc(ex.name)}" required id="ex-name"></label>
     <label class="field"><span>Type</span><select class="in" name="kind" id="ex-kind"><option value="weight" ${ex.kind === 'weight' ? 'selected' : ''}>Weights</option><option value="cardio" ${ex.kind === 'cardio' ? 'selected' : ''}>Cardio</option></select></label>
-    <label class="field"><span>Muscle group</span><select class="in" name="muscle" id="ex-muscle">${MUSCLES.map((m) => `<option ${ex.muscle === m ? 'selected' : ''}>${m}</option>`).join('')}</select><span class="muted small">Ignored for cardio.</span></label>
+    <div class="field"><span>Muscles worked</span><div class="regpick" role="group" aria-label="Muscles worked">${REGIONS.map((r) => regBtn(r.id)).join('')}</div>
+      <span class="muted small">Tap once for main target, twice for helps, again to clear. Ignored for cardio.</span></div>
     <div class="grid2"><label class="field"><span>Rep range low</span><input class="in num" inputmode="numeric" name="repMin" value="${ex.repMin ?? 8}" id="ex-min"></label>
     <label class="field"><span>Rep range high</span><input class="in num" inputmode="numeric" name="repMax" value="${ex.repMax ?? 12}" id="ex-max"></label>
     <label class="field"><span>Weight jump (${unit()})</span><input class="in num" inputmode="decimal" name="inc" value="${ex.inc ?? 5}" id="ex-inc"></label>
@@ -509,13 +774,19 @@ function viewExEdit(id, target) {
 }
 
 // ---------- render ----------
+let lastPaint = Date.now();
 function render(scrollTop = false) {
+  heatCache = null; lastPaint = Date.now();
   const v = view();
   const main = document.getElementById('app');
   const html = v.tab === 'today' ? viewToday()
     : v.tab === 'history' ? viewHistory()
     : v.tab === 'progress' ? viewProgress()
     : v.tab === 'settings' ? viewSettings()
+    : v.tab === 'body' ? viewBody()
+    : v.name === 'muscle' ? viewMuscle(v.id)
+    : v.name === 'lib' ? viewLib(v.id)
+    : v.name === 'equip' ? viewEquip()
     : v.name === 'summary' ? viewSummary(v.id)
     : v.name === 'session' ? (findSession(v.id) ? viewWorkout(findSession(v.id), false) : viewHistory())
     : v.name === 'exercise' ? viewExercise(v.id)
@@ -569,7 +840,9 @@ document.addEventListener('click', (ev) => {
       const e = entryOf(d), s = e?.sets[d.i];
       if (!s) return;
       if (!s.done && (s.w == null || s.w === '' || !(s.r > 0))) return toast('Enter weight and reps first.');
-      s.done = !s.done; save();
+      s.done = !s.done;
+      if (s.done) s.t = Date.now(); else delete s.t;
+      save();
       const ex = exById()[e.exId];
       if (s.done && S.active?.id === d.s) startRest(ex?.rest || S.settings.rest);
       return render();
@@ -593,10 +866,34 @@ document.addEventListener('click', (ev) => {
     case 'session-delete':
       return confirmSheet('Delete workout?', 'This removes it from your history and progress for good.', 'Delete', () => { S.sessions = S.sessions.filter((s) => s.id !== d.id); save(); back(); toast('Workout deleted.'); }, true);
     case 'pick': ui.filter = ''; return go({ name: 'picker', target: d.target });
+    case 'muscle': ui.libFilter = 'p'; if (!LIB) loadLib(); return go({ name: 'muscle', id: d.id });
+    case 'lib': if (!LIB) loadLib(); return go({ name: 'lib', id: d.id });
+    case 'lib-add': return addLibToWorkout(d.id);
+    case 'lib-filter': ui.libFilter = d.v; return render();
+    case 'flip': return el.classList.toggle('is-paused');
+    case 'go-equip': return go({ name: 'equip' });
+    case 'equip-preset': S.settings.equip = [...PRESETS.find((p) => p.id === d.id).equip]; save(); return render();
+    case 'rh': case 'rh-default': {
+      const cur = d.a === 'rh' ? hoursFor(d.id) : S.settings.recoveryH;
+      const v = Math.max(24, Math.min(168, cur + Number(d.d)));
+      if (d.a === 'rh') S.settings.regionH[d.id] = v; else S.settings.recoveryH = v;
+      save(); return render();
+    }
+    case 'rh-reset': delete S.settings.regionH[d.id]; save(); return render();
+    case 'hit-cycle': {
+      const h = ui.editHits, r = d.r;
+      if (h.p.includes(r)) { h.p = h.p.filter((x) => x !== r); h.s.push(r); }
+      else if (h.s.includes(r)) h.s = h.s.filter((x) => x !== r);
+      else h.p.push(r);
+      h.t = (h.t || []).filter((x) => !h.p.includes(x) && !h.s.includes(x));
+      el.outerHTML = regBtn(r);
+      return;
+    }
+    case 'pick-lib': { const ex = ensureExercise(d.id); addToTarget(d.target, ex.id); ui.stack.pop(); render(); if (d.target.startsWith('session')) setTimeout(() => scrollTo(0, document.body.scrollHeight), 0); return; }
     case 'pick-ex': addToTarget(d.target, d.id); ui.stack.pop(); render(); if (d.target.startsWith('session')) setTimeout(() => scrollTo(0, document.body.scrollHeight), 0); return;
     case 'go-session': return go({ name: 'session', id: d.id });
     case 'go-ex': return go({ name: 'exercise', id: d.id });
-    case 'edit-ex': return go({ name: 'ex-edit', id: d.id, target: d.target });
+    case 'edit-ex': ui.editHitsFor = undefined; return go({ name: 'ex-edit', id: d.id, target: d.target });
     case 'ex-delete':
       return confirmSheet('Delete exercise?', 'It will also be removed from any routine.', 'Delete', () => {
         S.exercises = S.exercises.filter((e) => e.id !== d.id);
@@ -649,6 +946,16 @@ document.addEventListener('change', async (ev) => {
     case 'set-rest': S.settings.rest = Math.max(0, Math.round(toNum(t.value) ?? 120)); return save();
     case 'set-target': S.settings.target = Math.max(1, Math.round(toNum(t.value) ?? 10)); return save();
     case 'set-rir': S.settings.rir = t.checked; return save();
+    case 'track': {
+      const u = new Set(S.settings.untracked);
+      if (t.checked) u.delete(d.id); else u.add(d.id);
+      S.settings.untracked = [...u]; save(); return render();
+    }
+    case 'equip': {
+      const e = new Set(equip());
+      if (t.checked) e.add(d.id); else e.delete(d.id);
+      S.settings.equip = EQUIPMENT.map((x) => x.id).filter((x) => x === 'bw' || e.has(x)); save(); return render();
+    }
     case 'r-name': { const r = S.routines.find((x) => x.id === d.id); r.name = t.value.trim() || 'Routine'; return save(); }
     case 'import': return importBackup(t.files[0]);
   }
@@ -668,8 +975,11 @@ document.addEventListener('submit', (ev) => {
     const fd = new FormData(f), g = (k) => fd.get(k);
     const kind = g('kind');
     const repMin = Math.max(1, Math.round(toNum(g('repMin')) ?? 8)), repMax = Math.max(repMin, Math.round(toNum(g('repMax')) ?? 12));
-    const data = { name: String(g('name')).trim(), kind, muscle: kind === 'cardio' ? 'Cardio' : g('muscle'), repMin, repMax, inc: toNum(g('inc')) ?? 5, rest: Math.round(toNum(g('rest')) ?? S.settings.rest), bw: g('bw') === 'on' };
+    const hits = ui.editHits || { p: [], s: [], t: [] };
+    const data = { name: String(g('name')).trim(), kind, muscle: kind === 'cardio' ? 'Cardio' : REGION[hits.p[0]]?.name || 'Other', repMin, repMax, inc: toNum(g('inc')) ?? 5, rest: Math.round(toNum(g('rest')) ?? S.settings.rest), bw: g('bw') === 'on' };
+    if (kind !== 'cardio') data.hits = hits;
     if (!data.name) return toast('Give the exercise a name.');
+    if (kind !== 'cardio' && !hits.p.length) return toast('Pick at least one main muscle.');
     const id = f.dataset.id;
     if (id) Object.assign(S.exercises.find((e) => e.id === id), data);
     else {
@@ -677,7 +987,7 @@ document.addEventListener('submit', (ev) => {
       S.exercises.push(ex);
       if (f.dataset.target) { addToTarget(f.dataset.target, ex.id); ui.stack.pop(); }
     }
-    save(); back(); toast('Exercise saved.');
+    ui.editHitsFor = null; save(); back(); toast('Exercise saved.');
   }
 });
 
@@ -694,7 +1004,7 @@ async function importBackup(file) {
     const data = JSON.parse(await file.text());
     if (!Array.isArray(data.sessions) || !Array.isArray(data.exercises) || !Array.isArray(data.routines)) throw new Error('shape');
     confirmSheet('Replace all data?', `This backup has ${data.sessions.length} workouts. Everything on this device will be replaced by it.`, 'Replace', () => {
-      S = { ...fresh(), ...data }; save(); tab('today'); toast('Backup imported.');
+      const f = fresh(); S = { ...f, ...data, settings: { ...f.settings, ...data.settings } }; save(); tab('today'); toast('Backup imported.');
     }, true);
   } catch { toast('That file isn’t a Hypertrophy backup.'); }
 }
@@ -708,7 +1018,23 @@ document.getElementById('rest').addEventListener('click', (ev) => {
   save(); tick();
 });
 document.querySelector('.tabs').addEventListener('click', (ev) => { const b = ev.target.closest('[data-t]'); if (b) tab(b.dataset.t); });
-document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !document.getElementById('sheet').hidden) closeSheet(); });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !document.getElementById('sheet').hidden) closeSheet();
+  // The body-map muscles are SVG groups with role=button: make Enter and Space press them.
+  if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches?.('g[role=button]')) { ev.preventDefault(); ev.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
+});
+
+// Live countdowns tick every second; the map recolours every 30 s while it is on screen.
+setInterval(() => {
+  const now = Date.now();
+  document.querySelectorAll('[data-left]').forEach((el) => {
+    const ms = Number(el.dataset.left) - now;
+    el.textContent = el.dataset.fmt === 'long' ? longLeft(ms) : shortLeft(ms);
+  });
+  const v = view(), live = v.tab === 'body' || (v.tab === 'today' && !S.active) || v.name === 'muscle';
+  const typing = document.activeElement?.matches?.('input, textarea, select');
+  if (live && !typing && now - lastPaint > 30000 && document.getElementById('sheet').hidden) { lastPaint = now; render(); }
+}, 1000);
 
 // Legible Reader: drive it from Settings instead of its floating button, and keep the browser bar in step with the theme.
 customElements.whenDefined('legible-reader').then(() => {

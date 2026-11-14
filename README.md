@@ -12,6 +12,8 @@ A workout logger built to make progressive overload automatic. It's an installab
 - **Bodyweight.** Daily weigh-ins with a 7-day average.
 - **History.** Every workout can be edited or deleted. Each exercise has a chart of its estimated 1RM.
 - **Backup.** Export and import a JSON file from Settings.
+- **Body map.** A front and back view of 14 muscle groups, coloured by recovery. Each checked set heats the muscles an exercise works: one set of a main exercise is yellow, two orange, three red, and helper muscles get half. Heat falls in a straight line, so a red muscle turns blue after the recovery window (3 days by default, changeable in Settings and per muscle). Every muscle has a live cooldown timer, and the map lists the muscles that are ready and longest since trained.
+- **Exercise library.** Tap a muscle to see every exercise for it that your equipment allows, with start and finish photos that alternate to show the movement, the muscles it works and the steps. Set equipment from the Body tab or Settings (No equipment, Home, Full gym, or pick items).
 
 The starter routine is a 4-day upper/lower split (Upper A, Lower A, Upper B, Lower B) plus a Cardio routine. The exercise library is preloaded, and everything can be edited.
 
@@ -38,5 +40,13 @@ npm test       # unit tests for the training logic
 | `app.js` | Screens, state and events |
 | `logic.js` | Pure training logic: progression, PRs, trends, weekly stats |
 | `data.js` | Starter exercises and routines |
+| `body.js` | Muscle regions, recovery heat, equipment, no-equipment extras |
+| `bodymap.js` | Body outlines for the map |
+| `library.json` | 750 exercises, built by `tools/build-library.py` |
 | `app.css` | Layout on Legible tokens |
 | `sw.js` | Offline cache (bump `VERSION` on every release) |
+
+## Credits
+
+- Exercise library and photos: [free-exercise-db](https://github.com/yuhonas/free-exercise-db), public domain. Photos load from jsDelivr at a pinned commit and are cached once viewed. Rebuild `library.json` with `python3 tools/build-library.py exercises.json > library.json`.
+- Body outlines: [react-body-highlighter](https://github.com/GV79/react-body-highlighter), MIT License (`licenses/react-body-highlighter.txt`).
