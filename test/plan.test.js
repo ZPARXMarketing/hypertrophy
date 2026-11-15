@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { schedule, setsFor, bonusSets, focusOf, PLANS, SPLITS } from '../plan.js';
+import { schedule, setsFor, bonusSets, focusOf, PLANS, SPLITS, rotation, freshest } from '../plan.js';
 import { merge, tombstone } from '../sync.js';
 import { STARTER_HITS } from '../body.js';
 import { EXERCISES } from '../data.js';
@@ -57,4 +57,20 @@ test('merge keeps guest and account data, local wins, deletions stick', () => {
   assert.deepEqual(m.settings, { unit: 'kg', rest: 90 });
   assert.equal(m.body.length, 1);
   assert.deepEqual(m.deleted.sessions, ['gone']);
+});
+
+test('rotation: a session done out of order does not skip the one it replaced', () => {
+  const nth = rotation([0, 2], 3);
+  assert.deepEqual([nth(0), nth(1), nth(2)], [1, 0, 1]);
+  const all = rotation([0, 1, 2], 3);
+  assert.equal(all(0), 0);
+  const days = schedule(plan, [{ date: '2026-11-09T18:00:00', idx: 2 }], '2026-11-11');
+  assert.deepEqual(days.slice(1, 4).map((d) => d.session), [0, 1, 0]);
+});
+
+test('freshest: offers the coolest other option when the planned one is still red', () => {
+  const opts = [{ focus: ['chest', 'triceps'] }, { focus: ['quads', 'glutes'] }, { focus: ['lats', 'biceps'] }];
+  const heat = { chest: { heat: 0.9 }, triceps: { heat: 0.2 }, quads: { heat: 0.1 }, glutes: { heat: 0 }, lats: { heat: 0.7 } };
+  assert.deepEqual(freshest(opts, 0, heat), { hot: ['chest'], alt: 1 });
+  assert.deepEqual(freshest(opts, 1, heat), { hot: [], alt: null });
 });

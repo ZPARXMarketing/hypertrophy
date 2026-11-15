@@ -95,26 +95,54 @@ export function focusOf(session, exOf) {
 const addDays = (key, n) => { const d = new Date(`${key}T12:00`); d.setDate(d.getDate() + n); return localDate(d); };
 const dow = (key) => new Date(`${key}T12:00`).getDay();
 
-// Every training day from start for `weeks` weeks. Sessions rotate through the plan in order;
-// finished plan workouts move the rotation on, so a missed day doesn't skip a session.
+// Sessions left to do, in order: the rest of the current pass through the plan, then it repeats.
+// Doing a session out of order (because it was fresher) doesn't skip the one it replaced.
+export function rotation(doneIdxs, n) {
+  const seen = new Set();
+  for (const i of doneIdxs) {
+    const idx = i ?? [...Array(n).keys()].find((k) => !seen.has(k));
+    seen.add(idx);
+    if (seen.size >= n) seen.clear();
+  }
+  const rest = [...Array(n).keys()].filter((k) => !seen.has(k));
+  return (k) => (k < rest.length ? rest[k] : (k - rest.length) % n);
+}
+
+// Every training day from start for `weeks` weeks. Sessions follow the rotation;
+// a missed day doesn't skip a session.
 export function schedule(plan, finished, today) {
   const days = [];
   const end = addDays(plan.start, plan.weeks * 7);
   const doneDates = new Map(finished.map((f) => [localDate(f.date), f]));
-  let next = finished.length;
-  const n = plan.sessions.length;
+  const nth = rotation(finished.map((f) => f.idx), plan.sessions.length);
+  let k = 0;
   // Past training days: done (with what was done) or missed. Today onwards: upcoming rotation.
   for (let d = plan.start; d < end; d = addDays(d, 1)) {
     const done = doneDates.get(d);
     if (!plan.days.includes(dow(d)) && !done) continue;
     if (done) days.push({ date: d, session: done.idx, state: 'done' });
     else if (d < today) days.push({ date: d, session: null, state: 'missed' });
-    else days.push({ date: d, session: next++ % n, state: d === today ? 'today' : 'planned' });
+    else days.push({ date: d, session: nth(k++), state: d === today ? 'today' : 'planned' });
   }
   return days;
 }
 
-export const nextPlanSession = (plan, finishedCount) => finishedCount % plan.sessions.length;
+// ---------- recovery-aware choice ----------
+export const HOT = 0.6;
+// Is the planned option's main work still recovering? If so, the freshest other option.
+// options: [{ focus: [regions] }]. Returns { hot: [regions], alt: index | null }.
+export function freshest(options, planned, heat) {
+  const hotOf = (o) => (o?.focus || []).filter((r) => (heat[r]?.heat ?? 0) >= HOT);
+  const avg = (o) => (o.focus.length ? o.focus.reduce((t, r) => t + (heat[r]?.heat ?? 0), 0) / o.focus.length : 1);
+  const hot = hotOf(options[planned]);
+  if (!hot.length) return { hot, alt: null };
+  let alt = null;
+  options.forEach((o, i) => {
+    if (i === planned || !o.focus?.length || hotOf(o).length) return;
+    if (alt == null || avg(o) < avg(options[alt])) alt = i;
+  });
+  return { hot, alt };
+}
 
 // ---------- bonus sets ----------
 // After the planned work: the day's main muscles that aren't red yet, each with the exercise to repeat.

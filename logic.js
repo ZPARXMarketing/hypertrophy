@@ -1,7 +1,5 @@
 // Pure training logic: no DOM, no storage. Tested in test/logic.test.js.
 
-export const MUSCLES = ['Chest', 'Back', 'Shoulders', 'Biceps', 'Triceps', 'Quads', 'Hamstrings', 'Glutes', 'Calves', 'Abs'];
-
 // Epley estimate of a one-rep max. Past 12 reps it overstates, so cap the reps it trusts.
 export const e1rm = (w, r) => (w > 0 && r > 0 ? w * (1 + Math.min(r, 12) / 30) : 0);
 
@@ -30,8 +28,18 @@ export function exerciseHistory(sessions, exId, { before } = {}) {
   return out.sort((a, b) => (a.session.date < b.session.date ? 1 : -1));
 }
 
+// Average reps in reserve over sets that logged it, or null when none did.
+export function avgRir(sets) {
+  const xs = sets.filter((s) => s.rir != null && s.rir !== '');
+  return xs.length ? xs.reduce((t, s) => t + Number(s.rir), 0) / xs.length : null;
+}
+
+const step = (ex) => (ex.inc >= 5 ? 5 : ex.inc > 0 ? ex.inc : 2.5);
+
 // Double progression: work up to the top of the rep range on every set, then add weight.
-export function suggest(ex, lastEntry, setCount) {
+// Effort tunes the step: easy sets (3+ reps left) move faster, all-out sets (0 left) hold.
+// A long layoff or a stall eases the weight back first. opts: { daysOff, stalled }.
+export function suggest(ex, lastEntry, setCount, { daysOff = 0, stalled = false } = {}) {
   const n = Math.max(1, setCount);
   const last = workingSets(lastEntry);
   if (!last.length) {
@@ -39,11 +47,30 @@ export function suggest(ex, lastEntry, setCount) {
   }
   const top = Math.max(...last.map((s) => s.w));
   const atTop = last.filter((s) => s.w === top);
-  if (atTop.length >= n && atTop.every((s) => s.r >= ex.repMax)) {
-    return { kind: 'add', w: round(top + ex.inc, 0.25), reps: Array(n).fill(ex.repMin), text: `You hit ${ex.repMax} on every set. Add ${ex.inc}.` };
+  const repsAt = (i) => atTop[i]?.r ?? atTop[atTop.length - 1].r;
+  // Back off: weighted lifts drop the weight, bodyweight lifts drop reps.
+  const ease = (pct, kind, text) => {
+    if (top > 0) return { kind, w: Math.max(0, round(top * pct, step(ex))), reps: Array.from({ length: n }, (_, i) => Math.min(ex.repMax, repsAt(i))), text };
+    return { kind, w: 0, reps: Array.from({ length: n }, (_, i) => Math.max(ex.repMin, Math.round(repsAt(i) * pct))), text };
+  };
+  if (daysOff >= 14) {
+    const pct = daysOff >= 28 ? 0.8 : 0.9;
+    return ease(pct, 'layoff', `Back after ${daysOff} days. Start ${Math.round((1 - pct) * 100)}% lighter and build up again.`);
   }
-  const reps = Array.from({ length: n }, (_, i) => Math.min(ex.repMax, (atTop[i]?.r ?? atTop[atTop.length - 1].r) + 1));
-  return { kind: 'reps', w: top, reps, text: `Same weight. Add a rep to each set until all hit ${ex.repMax}.` };
+  if (stalled) return ease(0.9, 'deload', 'Stalled 3 sessions. Lighter today (about 10% off), then build back past your best.');
+  const rir = avgRir(atTop);
+  if (atTop.length >= n && atTop.every((s) => s.r >= ex.repMax)) {
+    const big = rir != null && rir >= 4;
+    const inc = big ? ex.inc * 2 : ex.inc;
+    return { kind: 'add', w: round(top + inc, 0.25), reps: Array(n).fill(ex.repMin), text: big ? `Every set hit ${ex.repMax} with reps to spare. Add ${inc}.` : `You hit ${ex.repMax} on every set. Add ${ex.inc}.` };
+  }
+  if (rir != null && rir < 0.5) {
+    const reps = Array.from({ length: n }, (_, i) => Math.min(ex.repMax, repsAt(i)));
+    return { kind: 'hold', w: top, reps, text: 'Last time was all-out. Match it cleanly before adding reps.' };
+  }
+  const plus = rir != null && rir >= 3 ? 2 : 1;
+  const reps = Array.from({ length: n }, (_, i) => Math.min(ex.repMax, repsAt(i) + plus));
+  return { kind: 'reps', w: top, reps, text: plus > 1 ? `That was easy. Same weight, 2 more reps a set, up to ${ex.repMax}.` : `Same weight. Add a rep to each set until all hit ${ex.repMax}.` };
 }
 
 // Cardio progression: one more minute, or the same time over more distance.
@@ -112,9 +139,9 @@ export const localDate = (d) => {
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 };
 
-// Completed working sets per muscle, plus cardio minutes, for the week starting `start`.
+// Workouts, working sets, volume and cardio minutes for the week starting `start`.
+// Sets per muscle use the body-map regions instead: regionSets in body.js.
 export function weekStats(sessions, exById, start) {
-  const sets = Object.fromEntries(MUSCLES.map((m) => [m, 0]));
   let cardioMin = 0, count = 0, vol = 0, setCount = 0;
   for (const s of sessions) {
     if (weekStart(s.date) !== start) continue;
@@ -123,13 +150,11 @@ export function weekStats(sessions, exById, start) {
       const ex = exById[e.exId];
       if (!ex) continue;
       if (e.cardio) { if (e.cardio.done) cardioMin += Number(e.cardio.min) || 0; continue; }
-      const n = workingSets(e).length;
-      setCount += n;
-      if (ex.muscle in sets) sets[ex.muscle] += n;
+      setCount += workingSets(e).length;
       vol += volume(e);
     }
   }
-  return { sets, setCount, cardioMin, count, volume: vol };
+  return { setCount, cardioMin, count, volume: vol };
 }
 
 // Daily weigh-ins smoothed with a trailing 7-day average.
@@ -140,4 +165,35 @@ export function bodyTrend(entries) {
     const win = sorted.filter((x) => x.date <= e.date && x.date >= localDate(from));
     return { ...e, avg: win.reduce((t, x) => t + x.w, 0) / win.length };
   });
+}
+
+// Whole days between two dates (local calendar days).
+export const daysBetween = (a, b) => Math.round((new Date(localDate(b) + 'T12:00') - new Date(localDate(a) + 'T12:00')) / 86400000);
+
+// Stalled and not already eased off in the last 3 sessions: time for a lighter day.
+export const needsDeload = (history) => trend(history) === 'stalled' && !history.slice(0, 3).some((h) => h.entry.deload);
+
+// ---------- barbell helpers ----------
+export const BAR = { lb: 45, kg: 20 };
+const PLATES = { lb: [45, 35, 25, 10, 5, 2.5], kg: [25, 20, 15, 10, 5, 2.5, 1.25] };
+
+// Plates per side to load `target` on a bar. `left` is what can't be made with the plates.
+export function plates(target, unit = 'lb', bar = BAR[unit]) {
+  let side = (target - bar) / 2;
+  if (!(side > 0)) return { side: [], left: 0 };
+  const out = [];
+  for (const p of PLATES[unit]) while (side >= p - 1e-9) { out.push(p); side -= p; }
+  return { side: out, left: Math.round(side * 2 * 100) / 100 };
+}
+
+// Warm-up ladder up to a working weight: empty bar, then about 50%, 70% and 85%.
+export function warmups(work, unit = 'lb', bar = BAR[unit]) {
+  if (!(work >= bar * 1.5)) return [];
+  const st = unit === 'kg' ? 2.5 : 5;
+  const out = [{ w: bar, r: 10 }];
+  for (const [pct, r] of [[0.5, 5], [0.7, 3], [0.85, 1]]) {
+    const w = round(work * pct, st);
+    if (w > out[out.length - 1].w && w < work) out.push({ w, r });
+  }
+  return out;
 }
