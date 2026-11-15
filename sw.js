@@ -1,5 +1,5 @@
 // Offline shell. Bump VERSION whenever a shipped file changes so phones pick up the new build.
-const VERSION = 'hyp-v3';
+const VERSION = 'hyp-v4';
 const SHELL = [
   './', 'index.html', 'app.css', 'app.js', 'logic.js', 'data.js', 'body.js', 'bodymap.js', 'plan.js', 'sync.js', 'library.json', 'manifest.webmanifest',
   'vendor/legible/tokens.css', 'vendor/legible/legible-reader.js',
@@ -27,4 +27,10 @@ self.addEventListener('fetch', (e) => {
     const net = fetch(e.request).then((res) => { if (res.ok || res.type === 'opaque') cache.put(e.request, res.clone()); return res; }).catch(() => hit);
     return hit || net;
   }));
+});
+
+// Tapping the rest-over notification brings the app back.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => (list[0] ? list[0].focus() : self.clients.openWindow('./'))));
 });

@@ -1,14 +1,14 @@
 import { EXERCISES, ROUTINES } from './data.js';
 import {
   e1rm, score, workingSets, bestE1rm, volume, exerciseHistory, suggest, suggestCardio,
-  compare, findPRs, trend, weekStart, localDate, weekStats, bodyTrend,
+  compare, findPRs, trend, weekStart, localDate, weekStats, bodyTrend, needsDeload, daysBetween, plates, warmups, BAR, round,
 } from './logic.js';
 import {
   REGIONS, REGION, UNTRACKED_BY_DEFAULT, STARTER_LIB, hitsOf, EQUIPMENT, EQUIP_NAME, PRESETS, equipLabel, exercisesFor,
   workEvents, recovery, isDue, statusOf, heatColor, RAMP_CSS, shortLeft, longLeft, regionSets, EXTRAS,
 } from './body.js';
 import { FIGURE } from './bodymap.js';
-import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, nextPlanSession, bonusSets } from './plan.js';
+import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, rotation, freshest, bonusSets } from './plan.js';
 import { merge, tombstone, api } from './sync.js';
 
 // ---------- state ----------
@@ -22,7 +22,7 @@ const fresh = () => ({
   active: null,
   plan: null,
   deleted: {},
-  settings: { unit: 'lb', rest: 120, target: 10, rir: true, intensity: 'moderate', equip: null, recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
+  settings: { unit: 'lb', rest: 120, target: 10, rir: true, focus: true, restAlert: false, intensity: 'moderate', equip: null, recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
 });
 
 function load() {
@@ -181,7 +181,7 @@ function tick() {
   document.querySelectorAll('[data-elapsed]').forEach((el) => { el.textContent = clock((Date.now() - new Date(S.active?.date || Date.now())) / 1000); });
   if (!r) { bar.hidden = true; document.body.classList.remove('has-rest'); return; }
   const left = (r.end - Date.now()) / 1000;
-  if (left <= 0 && !r.beeped) { r.beeped = true; save(); beep(); }
+  if (left <= 0 && !r.beeped) { r.beeped = true; save(); beep(); if (document.visibilityState === 'hidden') restNotify(); }
   if (left < -15) { S.active.rest = null; save(); bar.hidden = true; document.body.classList.remove('has-rest'); return; }
   bar.hidden = false; document.body.classList.add('has-rest');
   bar.classList.toggle('is-over', left <= 0);
@@ -191,6 +191,19 @@ function tick() {
 }
 setInterval(tick, 500);
 
+// Rest over while the app is in the background: a system notification, if allowed.
+// Needs the page to still be running (Android, desktop). A locked iPhone pauses web apps.
+async function restNotify() {
+  if (!S.settings.restAlert || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    await reg?.showNotification('Rest over', { body: 'Time for your next set.', tag: 'rest', renotify: true, vibrate: [200, 100, 200], icon: 'icons/icon-192.png' });
+  } catch { /* notifications unavailable */ }
+}
+async function clearRestNotice() {
+  try { (await (await navigator.serviceWorker?.getRegistration())?.getNotifications({ tag: 'rest' }))?.forEach((n) => n.close()); } catch { /* none */ }
+}
+
 let wakeLock;
 async function keepAwake(on) {
   try {
@@ -198,10 +211,19 @@ async function keepAwake(on) {
     if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
   } catch { wakeLock = null; }
 }
-document.addEventListener('visibilitychange', () => { if (S.active) keepAwake(true); tick(); });
+document.addEventListener('visibilitychange', () => { if (S.active) keepAwake(true); tick(); if (document.visibilityState === 'visible') clearRestNotice(); });
 
 // ---------- workout actions ----------
 function lastEntry(exId, before) { return exerciseHistory(S.sessions, exId, { before })[0]?.entry || null; }
+
+// Today's goal for an exercise: double progression, tuned by effort, layoffs and stalls.
+function suggestFor(ex, before, n) {
+  const h = exerciseHistory(S.sessions, ex.id, { before });
+  return suggest(ex, h[0]?.entry || null, n, {
+    daysOff: h[0] ? daysBetween(h[0].session.date, before || Date.now()) : 0,
+    stalled: needsDeload(h),
+  });
+}
 
 function newEntry(ex, sets, before) {
   const last = lastEntry(ex.id, before);
@@ -209,17 +231,21 @@ function newEntry(ex, sets, before) {
     const c = last?.cardio;
     return { id: uid(), exId: ex.id, cardio: { min: c?.min ?? null, dist: c?.dist ?? null, hr: null, done: false } };
   }
-  const sg = suggest(ex, last, sets || workingSets(last).length || 3);
+  const sg = suggestFor(ex, before, sets || workingSets(last).length || 3);
   const w = sg.w ?? (ex.bw ? 0 : null);
-  return { id: uid(), exId: ex.id, sets: sg.reps.map((r) => ({ w, r, rir: null, done: false })) };
+  const entry = { id: uid(), exId: ex.id, sets: sg.reps.map((r) => ({ w, r, rir: null, done: false })) };
+  if (sg.kind === 'deload' || sg.kind === 'layoff') entry.deload = true;
+  return entry;
 }
 
+// Next routine in rotation. One done out of order (because it was fresher) doesn't skip the one it replaced.
 function nextRoutine() {
-  const last = S.sessions.filter((s) => s.routineId).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
-  if (!last) return S.routines[0]?.id;
-  const i = S.routines.findIndex((r) => r.id === last.routineId);
-  return S.routines[(i + 1) % S.routines.length]?.id;
+  if (!S.routines.length) return undefined;
+  const done = S.sessions.filter((s) => s.routineId).sort((a, b) => (a.date < b.date ? -1 : 1))
+    .map((s) => S.routines.findIndex((r) => r.id === s.routineId)).filter((i) => i >= 0);
+  return S.routines[rotation(done, S.routines.length)(0)]?.id;
 }
+const routineFocus = (r) => { const map = exById(), out = []; for (const it of r.items) for (const x of hitsOf(map[it.exId]).p) if (!out.includes(x)) out.push(x); return out; };
 
 function startWorkout(routineId) {
   if (S.active) { tab('today'); return toast('Finish or discard the current workout first.'); }
@@ -229,7 +255,7 @@ function startWorkout(routineId) {
     id: uid(), name: r?.name || 'Workout', routineId: r?.id || null, date: now, note: '', rest: null,
     entries: (r?.items || []).filter((i) => map[i.exId]).map((i) => newEntry(map[i.exId], i.sets, now)),
   };
-  save(); keepAwake(true); tab('today');
+  ui.focusE = null; save(); keepAwake(true); tab('today');
 }
 
 function finishWorkout(force) {
@@ -531,7 +557,7 @@ function ensureExercise(libId) {
   const bw = ['bw', 'bar', 'band'].includes(x.e);
   const ex = {
     id: `lib:${libId}`, name: x.n, muscle: REGION[x.p[0]]?.name || 'Other', kind: 'weight',
-    repMin: bw ? 8 : 8, repMax: bw ? 15 : 12, inc: 5, rest: 90, bw, hits: { p: x.p, s: x.s, t: [] }, lib: libId,
+    repMin: 8, repMax: bw ? 15 : 12, inc: 5, rest: 90, bw, bar: x.e === 'bb', hits: { p: x.p, s: x.s, t: [] }, lib: libId,
   };
   S.exercises.push(ex);
   return ex;
@@ -557,6 +583,17 @@ function hitLine(ex) {
   return `<p class="hitline">${h.p.map((r) => dot(r, '')).join('')}${h.s.map((r) => dot(r, 'is-s')).join('')}</p>`;
 }
 
+// Plates per side and a warm-up ladder for barbell lifts.
+const BARBELL = new Set(['bench', 'row', 'ohp', 'curl', 'squat', 'rdl', 'deadlift', 'hip-thrust']);
+const isBarbell = (ex) => !!ex && !ex.bw && ex.kind !== 'cardio' && (ex.bar ?? (BARBELL.has(ex.id) || LIB_BY[libIdOf(ex)]?.e === 'bb'));
+function barLine(ex, w, { warm = true } = {}) {
+  if (!isBarbell(ex) || !(w > BAR[unit()])) return '';
+  const p = plates(w, unit()), wu = warm ? warmups(w, unit()) : [];
+  return `<p class="small barline"><span class="tag">Plates</span> <span class="num">${p.side.map(num).join(' + ')}</span> a side${p.left ? ` <span class="muted">(${num(p.left)} ${unit()} won’t load)</span>` : ''}
+    ${wu.length ? `<br><span class="tag">Warm up</span> <span class="num">${wu.map((x, i) => `${i ? num(x.w) : 'Bar'}×${x.r}`).join(' · ')}</span>` : ''}</p>`;
+}
+const musclesTxt = (e) => (e.kind === 'cardio' ? 'Cardio' : hitsOf(e).p.map((r) => REGION[r]?.name).filter(Boolean).join(', ') || e.muscle);
+
 // ---------- plans ----------
 // A plan exercise ref -> one of the user's exercises (starter id, earlier library copy, or library entry).
 function resolveRef(ref) {
@@ -576,16 +613,22 @@ async function startPlanSession(idx) {
   if (S.active) { tab('today'); return toast('Finish or discard the current workout first.'); }
   const p = S.plan, ses = p?.sessions[idx];
   if (!ses) return;
-  if (ses.items.some((it) => !exById()[it.ref]) && !LIB) await loadLib();
+  if ((ses.focus?.length || ses.items.some((it) => !exById()[it.ref])) && !LIB) await loadLib();
   const now = new Date().toISOString(), lvl = S.settings.intensity;
   const entries = [];
   for (const it of ses.items) {
     const ex = resolveRef(it.ref);
     if (ex) entries.push(newEntry(ex, setsFor(it.sets, lvl), now));
   }
-  for (const r of ses.focus || []) entries.push({ id: uid(), slot: r });
+  // Muscle-group slots get an exercise picked for them: the last one used for that muscle, else an
+  // easy one your equipment allows. Swap it from the exercise's Options if you want something else.
+  for (const r of ses.focus || []) {
+    const pick = slotPicks({ entries }, r)[0];
+    const ex = pick && (pick.kind === 'lib' ? ensureExercise(pick.id) : exById()[pick.id]);
+    entries.push(ex ? { ...newEntry(ex, INTENSITY[lvl].sets, now), slotOf: r } : { id: uid(), slot: r });
+  }
   S.active = { id: uid(), name: ses.name, routineId: null, planId: p.id, planIdx: idx, date: now, note: '', rest: null, entries };
-  save(); keepAwake(true); tab('today');
+  ui.focusE = null; save(); keepAwake(true); tab('today');
 }
 
 function choosePlan(id) {
@@ -596,26 +639,42 @@ function choosePlan(id) {
   toast('Plan set. Your first session is on Today.');
 }
 
-// Today's plan card: today's session, or the next one if today is a rest day.
-function planCard() {
-  if (!S.plan) {
-    return `<section class="card stack-s plan-cta"><h2 class="h-sec">Not sure what to do?</h2>
-      <p class="muted small">Pick a ready-made plan and just press Start, or build a long-term plan around the muscles you want to grow.</p>
-      <button class="btn btn--primary" data-a="go-plans">Choose a plan</button></section>`;
+const listNames = (rs) => { const n = rs.map((r) => REGION[r].name); return n.length > 3 ? `${n.slice(0, 2).join(', ')} and ${n.length - 2} more` : n.join(n.length === 2 ? ' and ' : ', '); };
+// What to train today: the plan's session or the next routine, with a fresher pick if it's still red.
+function heroCard() {
+  const heat = heatNow(), map = exById();
+  const advice = (adv, name, attr) => (adv.alt == null ? '' : `<div class="advice"><p class="small row"><span class="dot" style="--c:${heatColor(1)}"></span><span>${esc(listNames(adv.hot))} ${adv.hot.length === 1 ? 'is' : 'are'} still recovering. <b>${esc(name)}</b> is fresher.</span></p>
+    <button class="btn btn--block" ${attr}>Do ${esc(name)} instead</button></div>`);
+  if (S.plan) {
+    const days = schedule(S.plan, planDone(), todayKey());
+    const up = days.find((d) => d.state === 'today' || d.state === 'planned');
+    if (!up) return `<section class="card stack-s hero-card"><h2 class="h-sec">${esc(S.plan.name)} is complete</h2><p class="muted small">Nice work. Start a new plan to keep going.</p><button class="btn btn--primary btn--block btn--big" data-a="go-plans">New plan</button></section>`;
+    const ses = S.plan.sessions[up.session], isToday = up.state === 'today';
+    const opts = S.plan.sessions.map((x) => ({ focus: focusOf(x, exOfRef) }));
+    const adv = freshest(opts, up.session, heat);
+    const doneN = days.filter((d) => d.state === 'done').length;
+    return `<section class="card stack-s hero-card is-today">
+      <div class="sec-head"><span class="small-caps">${isToday ? 'Today' : `Next · ${esc(fmtDate(up.date + 'T12:00', { weekday: 'long' }))}`} · ${esc(S.plan.name)}</span><button class="btn btn--quiet" data-a="go-schedule">Schedule</button></div>
+      <h2 class="hero-card__t">${esc(ses.name)}</h2>
+      ${regionDots(opts[up.session].focus, heat)}
+      <p class="muted small">${ses.items.length ? `${ses.items.length} exercises` : `${opts[up.session].focus.length} muscle groups, exercises picked for you`} · ${esc(INTENSITY[S.settings.intensity].name)} · session ${doneN + 1} of ${days.length}</p>
+      <button class="btn btn--primary btn--block btn--big" data-a="plan-start" data-i="${up.session}">${isToday ? `Start ${esc(ses.name)}` : 'Start it now anyway'}</button>
+      ${advice(adv, adv.alt != null ? S.plan.sessions[adv.alt].name : '', `data-a="plan-start" data-i="${adv.alt}"`)}</section>`;
   }
-  const days = schedule(S.plan, planDone(), todayKey());
-  const heat = heatNow();
-  const up = days.find((d) => d.state === 'today' || d.state === 'planned');
-  if (!up) return `<section class="card stack-s"><h2 class="h-sec">${esc(S.plan.name)} is complete</h2><p class="muted small">Nice work. Start a new plan to keep going.</p><button class="btn btn--primary" data-a="go-plans">New plan</button></section>`;
-  const ses = S.plan.sessions[up.session], isToday = up.state === 'today';
-  const focus = focusOf(ses, exOfRef);
-  const doneN = days.filter((d) => d.state === 'done').length, total = days.filter((d) => d.state !== 'missed').length + days.filter((d) => d.state === 'missed').length;
-  return `<section class="card stack-s plan-card ${isToday ? 'is-today' : ''}">
-    <div class="sec-head"><span class="small-caps">${isToday ? 'Today' : `Next · ${esc(fmtDate(up.date + 'T12:00', { weekday: 'long' }))}`}</span><button class="btn btn--quiet" data-a="go-schedule">Schedule</button></div>
-    <h2 class="h-sec plan-card__t">${esc(ses.name)}</h2>
-    ${regionDots(focus, heat)}
-    <p class="muted small">${ses.items.length ? `${ses.items.length} exercises` : `${focus.length} muscle groups · you pick the exercises`} · ${esc(INTENSITY[S.settings.intensity].name)} · session ${doneN + 1} of ${total}</p>
-    <button class="btn ${isToday ? 'btn--primary' : ''} btn--block" data-a="plan-start" data-i="${up.session}">${isToday ? 'Start today’s session' : 'Start it now anyway'}</button></section>`;
+  const next = S.routines.find((r) => r.id === nextRoutine());
+  if (!next) return `<section class="card stack-s hero-card"><h2 class="h-sec">Pick a plan to start</h2><button class="btn btn--primary btn--block btn--big" data-a="go-plans">Choose a plan</button></section>`;
+  const opts = S.routines.map((r) => ({ focus: routineFocus(r) }));
+  const i = S.routines.indexOf(next), adv = freshest(opts, i, heat);
+  const last = S.sessions.filter((x) => x.routineId === next.id).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+  const names = next.items.map((it) => map[it.exId]?.name).filter(Boolean);
+  return `<section class="card stack-s hero-card is-today">
+    <span class="small-caps">Next up</span>
+    <h2 class="hero-card__t">${esc(next.name)}</h2>
+    ${opts[i].focus.length ? regionDots(opts[i].focus, heat) : ''}
+    <p class="muted small">${names.length} ${names.length === 1 ? 'exercise' : 'exercises'} · ${last ? `Last done ${daysAgo(last.date)}` : 'Not done yet'}</p>
+    <button class="btn btn--primary btn--block btn--big" data-a="start" data-id="${next.id}">Start ${esc(next.name)}</button>
+    ${advice(adv, adv.alt != null ? S.routines[adv.alt].name : '', `data-a="start" data-id="${adv.alt != null ? S.routines[adv.alt].id : ''}"`)}
+    <p class="small center"><button class="btn btn--quiet" data-a="go-plans">Not sure what to do? Follow a plan</button></p></section>`;
 }
 
 function viewPlans() {
@@ -681,14 +740,34 @@ function viewSchedule() {
   </main>`;
 }
 
-// A plan slot: one muscle group waiting for the user to pick an exercise.
-function slotCard(session, entry) {
-  const r = entry.slot, ok = new Set(['bw', ...equip()]);
+// Exercises for a muscle-group slot: ones you've done (most recent first), then library moves.
+function slotPicks(session, r) {
+  const ok = new Set(['bw', ...equip()]);
   const inUse = new Set(session.entries.map((e) => e.exId).filter(Boolean));
   const usedLib = new Set([...inUse].map((id) => libIdOf(exById()[id])).filter(Boolean));
-  const mine = S.exercises.filter((e) => !inUse.has(e.id) && e.kind !== 'cardio' && hitsOf(e).p.includes(r) && (!libIdOf(e) || !LIB_BY[libIdOf(e)] || ok.has(LIB_BY[libIdOf(e)].e)) && exerciseHistory(S.sessions, e.id).length);
-  const lib = LIB ? exercisesFor(LIB, r, equip()).filter((x) => x.p.includes(r) && !usedLib.has(x.id) && !mine.some((m) => libIdOf(m) === x.id)) : [];
-  const picks = [...mine.slice(0, 2).map((e) => ({ kind: 'ex', id: e.id, n: e.name, sub: 'Done before' })), ...lib.slice(0, 4 - Math.min(2, mine.length)).map((x) => ({ kind: 'lib', id: x.id, n: x.n, sub: EQUIP_NAME[x.e] }))];
+  const lastUse = (e) => exerciseHistory(S.sessions, e.id)[0]?.session.date || '';
+  const mine = S.exercises.filter((e) => !inUse.has(e.id) && e.kind !== 'cardio' && hitsOf(e).p.includes(r) && (!libIdOf(e) || !LIB_BY[libIdOf(e)] || ok.has(LIB_BY[libIdOf(e)].e)) && lastUse(e))
+    .sort((a, b) => (lastUse(a) < lastUse(b) ? 1 : -1));
+  const taken = new Set([...inUse, ...usedLib, ...mine.map((e) => e.id), ...mine.map(libIdOf)]);
+  // Then the moves the ready-made plans use (hand-picked), then the rest of the library:
+  // strength moves with photos first, easiest first.
+  const curated = [];
+  for (const ref of PLAN_REFS) {
+    const own = exById()[ref], x = LIB_BY[own ? libIdOf(own) : ref];
+    if (taken.has(ref) || (own && taken.has(libIdOf(own))) || !x || !ok.has(x.e) || !(own ? hitsOf(own) : x).p.includes(r)) continue;
+    curated.push(own ? { kind: 'ex', id: own.id, n: own.name, sub: EQUIP_NAME[x.e] } : { kind: 'lib', id: x.id, n: x.n, sub: EQUIP_NAME[x.e] });
+    taken.add(ref); taken.add(x.id);
+  }
+  const rank = (x) => (x.c === 'strength' ? 0 : 2) + (x.img ? 0 : 1);
+  const lib = LIB ? exercisesFor(LIB, r, equip()).filter((x) => x.p.includes(r) && !taken.has(x.id)).sort((a, b) => rank(a) - rank(b) || a.l - b.l) : [];
+  const more = [...curated, ...lib.map((x) => ({ kind: 'lib', id: x.id, n: x.n, sub: EQUIP_NAME[x.e] }))];
+  return [...mine.slice(0, 2).map((e) => ({ kind: 'ex', id: e.id, n: e.name, sub: 'Done before' })), ...more.slice(0, 4 - Math.min(2, mine.length))];
+}
+const PLAN_REFS = [...new Set(PLANS.flatMap((p) => p.sessions.flatMap((x) => x.items.map((it) => it.ref))))];
+
+// A plan slot: one muscle group with nothing picked yet (no match for the equipment).
+function slotCard(session, entry) {
+  const r = entry.slot, picks = slotPicks(session, r);
   if (!LIB) loadLib();
   return `<article class="card ex slot" id="e-${entry.id}">
     <div class="ex__head"><div><span class="small-caps">Pick an exercise</span><h3 class="h-card row"><span class="dot" style="--c:${heatColor(heatNow()[r].heat)}"></span>${esc(REGION[r].name)}</h3></div>
@@ -777,7 +856,7 @@ function bodyCard() {
 
 function viewToday() {
   if (S.active) return viewWorkout(S.active, true);
-  const map = exById(), next = nextRoutine();
+  const map = exById();
   const wk = weekStart(Date.now());
   const prevWk = (() => { const d = new Date(wk); d.setDate(d.getDate() - 7); return localDate(d); })();
   const a = weekStats(S.sessions, map, wk), b = weekStats(S.sessions, map, prevWk);
@@ -785,25 +864,38 @@ function viewToday() {
   const routineCard = (r) => {
     const last = S.sessions.filter((s) => s.routineId === r.id).sort((x, y) => (x.date < y.date ? 1 : -1))[0];
     const names = r.items.map((i) => map[i.exId]?.name).filter(Boolean);
-    return `<li class="card routine ${r.id === next ? 'is-next' : ''}">
-      <div class="routine__main"><div class="routine__head"><h3 class="h-card">${esc(r.name)}</h3>${r.id === next ? '<span class="chip chip--accent">Next up</span>' : ''}</div>
+    return `<li class="card routine">
+      <div class="routine__main"><div class="routine__head"><h3 class="h-card">${esc(r.name)}</h3></div>
       <p class="muted small">${names.length} ${names.length === 1 ? 'exercise' : 'exercises'} · ${last ? `Last done ${daysAgo(last.date)}` : 'Not done yet'}</p>
       <p class="small clamp">${esc(names.join(', '))}</p></div>
-      <button class="btn ${r.id === next ? 'btn--primary' : ''}" data-a="start" data-id="${r.id}">Start</button></li>`;
+      <button class="btn" data-a="start" data-id="${r.id}">Start</button></li>`;
   };
   return `${header('Today')}
   <main class="wrap stack">
+    ${heroCard()}
     <section class="stats" aria-label="This week">
       ${[['Workouts', a.count, b.count], ['Sets', totalSets(a), totalSets(b)], ['Cardio min', a.cardioMin, b.cardioMin]].map(([l, v, p]) => `
       <div class="stat"><span class="stat__label">${l}</span><span class="stat__val num">${num(v)}</span><span class="small muted">Last week ${num(p)}</span></div>`).join('')}
     </section>
-    ${planCard()}
     ${bodyCard()}
-    <section class="stack-s"><div class="sec-head"><h2 class="h-sec">${S.plan ? 'Or start a routine' : 'Start a workout'}</h2><button class="btn btn--quiet" data-a="new-routine">New routine</button></div>
+    <details class="more card"><summary class="h-sec">Other workouts</summary>
+      <div class="stack-s more__in"><div class="sec-head"><span class="muted small">${S.routines.length} routines</span><button class="btn btn--quiet" data-a="new-routine">New routine</button></div>
       <ul class="list">${S.routines.map(routineCard).join('')}</ul>
       <button class="btn btn--block" data-a="start" data-id="">Empty workout</button>
-    </section>
+      ${S.plan ? '' : '<button class="btn btn--block" data-a="go-plans">Choose a plan</button>'}</div>
+    </details>
   </main>`;
+}
+
+function entryMenu(session, entry, ex, idx, count) {
+  const sid = session.id, eid = entry.id;
+  return `<details class="menu"><summary class="btn btn--quiet" aria-label="Options for ${esc(ex.name)}">Options</summary><div class="menu__list">
+    ${idx > 0 ? `<button class="btn btn--quiet" data-a="entry-up" data-s="${sid}" data-e="${eid}">Move up</button>` : ''}
+    ${idx < count - 1 ? `<button class="btn btn--quiet" data-a="entry-down" data-s="${sid}" data-e="${eid}">Move down</button>` : ''}
+    <button class="btn btn--quiet" data-a="pick" data-target="swap:${sid}:${eid}">Swap exercise</button>
+    ${libIdOf(ex) ? `<button class="btn btn--quiet" data-a="lib" data-id="${esc(libIdOf(ex))}">How to do it</button>` : ''}
+    <button class="btn btn--quiet" data-a="go-ex" data-id="${entry.exId}">Exercise history</button>
+    <button class="btn btn--quiet danger" data-a="entry-remove" data-s="${sid}" data-e="${eid}">Remove</button></div></details>`;
 }
 
 function exerciseCard(session, entry, live, idx, count) {
@@ -811,14 +903,7 @@ function exerciseCard(session, entry, live, idx, count) {
   const prev = lastEntry(entry.exId, session.date);
   const prevSession = exerciseHistory(S.sessions, entry.exId, { before: session.date })[0]?.session;
   const sid = session.id, eid = entry.id;
-  const menu = `<details class="menu"><summary class="btn btn--quiet" aria-label="Options for ${esc(ex.name)}">Options</summary><div class="menu__list">
-    ${idx > 0 ? `<button class="btn btn--quiet" data-a="entry-up" data-s="${sid}" data-e="${eid}">Move up</button>` : ''}
-    ${idx < count - 1 ? `<button class="btn btn--quiet" data-a="entry-down" data-s="${sid}" data-e="${eid}">Move down</button>` : ''}
-    <button class="btn btn--quiet" data-a="pick" data-target="swap:${sid}:${eid}">Swap exercise</button>
-    ${libIdOf(ex) ? `<button class="btn btn--quiet" data-a="lib" data-id="${esc(libIdOf(ex))}">How to do it</button>` : ''}
-    <button class="btn btn--quiet" data-a="go-ex" data-id="${entry.exId}">Exercise history</button>
-    <button class="btn btn--quiet danger" data-a="entry-remove" data-s="${sid}" data-e="${eid}">Remove</button></div></details>`;
-
+  const menu = entryMenu(session, entry, ex, idx, count);
   if (entry.cardio) {
     const c = entry.cardio, sg = suggestCardio(prev), d = unit() === 'kg' ? 'km' : 'mi';
     return `<article class="card ex ${c.done ? 'is-done' : ''}" id="e-${eid}">
@@ -835,7 +920,7 @@ function exerciseCard(session, entry, live, idx, count) {
     </article>`;
   }
 
-  const sg = suggest(ex, prev, entry.sets.length);
+  const sg = suggestFor(ex, session.date, entry.sets.length);
   const prior = exerciseHistory(S.sessions, entry.exId, { before: session.date });
   const priorBest = Math.max(0, ...prior.map((h) => bestE1rm(h.entry)));
   const showRir = S.settings.rir;
@@ -854,24 +939,80 @@ function exerciseCard(session, entry, live, idx, count) {
   return `<article class="card ex" id="e-${eid}">
     <div class="ex__head"><div><h3 class="h-card">${esc(ex.name)}</h3><p class="muted small">${ex.repMin}–${ex.repMax} reps</p>${hitLine(ex)}</div>${menu}</div>
     ${prev ? `<p class="ex__last"><span class="tag">Last</span> ${esc(fmtDate(prevSession.date))} · ${esc(setsLine(ex, prev))}</p>` : ''}
-    ${live ? `<p class="ex__next"><span class="tag tag--accent">Goal</span> ${sg.w != null ? `<b class="num">${esc(ex.bw ? (sg.w > 0 ? `BW+${num(sg.w)}` : 'BW') : num(sg.w))} × ${sg.reps.join('/')}</b> · ` : ''}${esc(ex.bw && sg.kind === 'new' ? `First time. Do ${ex.repMin}–${ex.repMax} reps with 1–3 reps left. Add weight only once it gets easy.` : sg.text)}${trend(exerciseHistory(S.sessions, entry.exId, { before: session.date })) === 'stalled' ? ' <span class="warn">⚠ Stalled 3 sessions: consider dropping about 10% and building back.</span>' : ''}</p>` : ''}
+    ${live ? `<p class="ex__next"><span class="tag tag--accent">Goal</span> ${sg.w != null ? `<b class="num">${esc(ex.bw ? (sg.w > 0 ? `BW+${num(sg.w)}` : 'BW') : num(sg.w))} × ${sg.reps.join('/')}</b> · ` : ''}${esc(goalText(ex, sg))}</p>${barLine(ex, (entry.sets.find((x) => !x.done) || entry.sets[0])?.w)}` : ''}
     <table class="sets"><thead><tr><th>Set</th><th>${ex.bw ? `+${unit()}` : unit()}</th><th>Reps</th>${showRir ? '<th><abbr title="Reps in reserve">RIR</abbr></th>' : ''}<th><span class="sr">Done</span></th></tr></thead><tbody>${rows}</tbody></table>
     <div class="row"><button class="btn btn--quiet" data-a="set-add" data-s="${sid}" data-e="${eid}">Add set</button>${entry.sets.length > 1 ? `<button class="btn btn--quiet" data-a="set-remove" data-s="${sid}" data-e="${eid}">Remove last set</button>` : ''}
     ${!live ? `<span class="push">${chip(compare(entry, prev))}</span>` : ''}</div>
   </article>`;
 }
 
+const goalText = (ex, sg) => (ex.bw && sg.kind === 'new' ? `First time. Do ${ex.repMin}–${ex.repMax} reps with 1–3 reps left. Add weight only once it gets easy.` : sg.text);
+const goalSets = (ex, sg) => (sg.w != null ? `<b class="num">${esc(ex.bw ? (sg.w > 0 ? `BW+${num(sg.w)}` : 'BW') : num(sg.w))} × ${sg.reps.join('/')}</b> · ` : '');
+
+// ---------- focus mode: one exercise, one set at a time ----------
+const isOpen = (e) => !e.slot && (e.cardio ? !e.cardio.done : e.sets.some((x) => !x.done));
+function focusEntry(session) {
+  return session.entries.find((e) => e.id === ui.focusE && !e.slot) || session.entries.find(isOpen) || null;
+}
+function moveFocus(session, dir) {
+  const list = session.entries.filter((e) => !e.slot);
+  const cur = focusEntry(session), i = list.indexOf(cur);
+  const nxt = dir > 0 ? (list.slice(i + 1).find(isOpen) || list[i + 1]) : list[i - 1];
+  if (nxt) ui.focusE = nxt.id;
+}
+
+function focusCard(session) {
+  const e = focusEntry(session);
+  const list = session.entries.filter((x) => !x.slot), idx = list.indexOf(e);
+  if (!e) {
+    return `<section class="card stack-s fcard is-done"><h2 class="h-sec">Every set is logged</h2>
+      <p class="muted small">Add more, or finish and see how you did against last time.</p>
+      <button class="btn btn--primary btn--block btn--big" data-a="finish">Finish workout</button></section>`;
+  }
+  const ex = exById()[e.exId] || { name: 'Deleted exercise', repMin: 8, repMax: 12, inc: 5 };
+  const all = session.entries.length, at = session.entries.indexOf(e);
+  if (e.cardio) return exerciseCard(session, e, true, at, all);
+  const sid = session.id, eid = e.id, prev = lastEntry(e.exId, session.date);
+  const prevSession = exerciseHistory(S.sessions, e.exId, { before: session.date })[0]?.session;
+  const sg = suggestFor(ex, session.date, e.sets.length);
+  const i = e.sets.findIndex((x) => !x.done), s = e.sets[i];
+  const u = ex.bw ? `+${unit()}` : unit();
+  const after = list.slice(idx + 1).find(isOpen);
+  const dots = `<ol class="setdots" aria-label="Sets">${e.sets.map((x, k) => `<li class="${x.done ? 'is-done' : k === i ? 'is-cur' : ''}"><span class="num">${x.done ? esc(setText(ex, x)) : k + 1}</span></li>`).join('')}</ol>`;
+  const stepper = (k, label, val, inMode) => `<div class="fx__f"><span class="fx__l">${label}</span><div class="fx__row">
+      <button class="btn btn--sq fx__b" data-a="fx" data-k="${k}" data-d="-1" data-s="${sid}" data-e="${eid}" data-i="${i}" aria-label="Less ${label.toLowerCase()}">−</button>
+      <input class="in num fx__in" inputmode="${inMode}" aria-label="${label}" data-f="${k}" data-s="${sid}" data-e="${eid}" data-i="${i}" value="${num(val)}" placeholder="—" id="fx-${k}-${eid}">
+      <button class="btn btn--sq fx__b" data-a="fx" data-k="${k}" data-d="1" data-s="${sid}" data-e="${eid}" data-i="${i}" aria-label="More ${label.toLowerCase()}">+</button></div></div>`;
+  return `<article class="card fcard" id="e-${eid}">
+    <div class="ex__head"><div><span class="small-caps">Exercise ${idx + 1} of ${list.length}${s ? ` · Set ${i + 1} of ${e.sets.length}` : ''}</span><h2 class="hero-card__t">${esc(ex.name)}</h2>${hitLine(ex)}</div>${entryMenu(session, e, ex, at, all)}</div>
+    ${prev ? `<p class="ex__last"><span class="tag">Last</span> ${esc(fmtDate(prevSession.date))} · ${esc(setsLine(ex, prev))}</p>` : ''}
+    <p class="ex__next"><span class="tag tag--accent">Goal</span> ${goalSets(ex, sg)}${esc(goalText(ex, sg))}</p>
+    ${s ? `<div class="fx">${stepper('w', `Weight (${u})`, s.w, 'decimal')}${stepper('r', 'Reps', s.r, 'numeric')}</div>
+      ${S.settings.rir ? `<div class="fx__rir"><span class="fx__l">Reps left in the tank <span class="muted">(optional)</span></span><div class="seg seg--wrap" role="group" aria-label="Reps left">${[0, 1, 2, 3, 4].map((v) => `<button class="seg__b ${s.rir === v ? 'is-on' : ''}" aria-pressed="${s.rir === v}" data-a="fx-rir" data-v="${v}" data-s="${sid}" data-e="${eid}" data-i="${i}">${v === 4 ? '4+' : v}</button>`).join('')}</div></div>` : ''}
+      ${barLine(ex, s.w, { warm: i === 0 })}
+      <button class="btn btn--primary btn--block btn--big" data-a="set-done" data-s="${sid}" data-e="${eid}" data-i="${i}">Log set ${i + 1}</button>`
+    : `<p class="ok">✓ All ${e.sets.length} sets done.</p><button class="btn btn--block" data-a="set-add" data-s="${sid}" data-e="${eid}">Add a set</button>`}
+    ${dots}
+    <div class="row fx__nav">${idx > 0 ? `<button class="btn btn--quiet" data-a="fx-move" data-s="${sid}" data-d="-1">‹ Previous</button>` : ''}
+      <span class="push"></span>${idx < list.length - 1 ? `<button class="btn btn--quiet" data-a="fx-move" data-s="${sid}" data-d="1">${s ? 'Skip for now' : 'Next'} ›</button>` : ''}</div>
+  </article>
+  ${after && after !== e ? `<p class="muted small">Up next: <b>${esc(exById()[after.exId]?.name || '')}</b></p>` : ''}`;
+}
+
 function viewWorkout(session, live) {
   const done = session.entries.reduce((t, e) => t + (e.slot ? 0 : e.cardio ? (e.cardio.done ? 1 : 0) : e.sets.filter((s) => s.done).length), 0);
   const total = session.entries.reduce((t, e) => t + (e.slot ? 0 : e.cardio ? 1 : e.sets.length), 0);
   const title = live ? esc(session.name) : `${esc(session.name)}`;
-  const action = live ? '<button class="btn btn--primary" data-a="finish">Finish</button>' : '';
+  const focus = live && S.settings.focus;
+  const action = live ? `<span class="row-tight"><button class="btn btn--quiet" data-a="focus-toggle">${focus ? 'List' : 'Focus'}</button><button class="btn btn--primary" data-a="finish">Finish</button></span>` : '';
   return `${header(title, { backBtn: !live, action })}
   <main class="wrap stack">
     <p class="muted small">${live ? `Started ${fmtTime(session.date)} · <span class="num" data-elapsed>${clock((Date.now() - new Date(session.date)) / 1000)}</span> · ${done} of ${total} done`
       : `${esc(fmtDate(session.date, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }))} · ${session.end ? mins(new Date(session.end) - new Date(session.date)) : ''}`}</p>
     ${live ? `<p class="intensity-tip"><span class="tag tag--accent">${esc(INTENSITY[S.settings.intensity]?.name || 'Moderate')}</span> ${esc(INTENSITY[S.settings.intensity]?.tip || '')}</p>` : ''}
-    ${session.entries.length ? session.entries.map((e, i) => (e.slot ? slotCard(session, e) : exerciseCard(session, e, live, i, session.entries.length))).join('') : '<div class="card empty"><p>No exercises yet. Add one to start logging.</p></div>'}
+    ${!session.entries.length ? '<div class="card empty"><p>No exercises yet. Add one to start logging.</p></div>'
+      : focus ? session.entries.filter((e) => e.slot).map((e) => slotCard(session, e)).join('') + focusCard(session)
+      : session.entries.map((e, i) => (e.slot ? slotCard(session, e) : exerciseCard(session, e, live, i, session.entries.length))).join('')}
     <button class="btn btn--block" data-a="pick" data-target="session:${session.id}">Add exercise</button>
     <label class="field"><span>Notes</span><textarea class="in" rows="2" data-f="note" data-s="${session.id}" id="note-${session.id}" placeholder="Sleep, energy, anything that hurt">${esc(session.note)}</textarea></label>
     ${live ? '<button class="btn btn--quiet danger" data-a="discard">Discard workout</button>'
@@ -973,7 +1114,7 @@ function viewExercise(id) {
   <main class="wrap stack">
     ${libIdOf(ex) ? `<button class="btn btn--block" data-a="lib" data-id="${esc(libIdOf(ex))}">Photos and how to do it</button>` : ''}
     ${isCardio ? '' : hitLine(ex)}
-    <p class="muted small">${esc(ex.muscle)}${isCardio ? '' : ` · ${ex.repMin}–${ex.repMax} reps · add ${num(ex.inc)} ${unit()} when every set hits ${ex.repMax}`}</p>
+    <p class="muted small">${esc(musclesTxt(ex))}${isCardio ? '' : ` · ${ex.repMin}–${ex.repMax} reps · add ${num(ex.inc)} ${unit()} when every set hits ${ex.repMax}`}</p>
     ${h.length ? `<section class="stats">
       <div class="stat"><span class="stat__label">Sessions</span><span class="stat__val num">${h.length}</span></div>
       ${isCardio ? `<div class="stat"><span class="stat__label">Longest</span><span class="stat__val num">${num(Math.max(...h.map((x) => x.entry.cardio.min)))} min</span></div>`
@@ -1015,7 +1156,11 @@ function viewSettings() {
         <span class="muted small">Relabels the app. It doesn’t convert weights already logged.</span></div>
       <label class="field"><span>Default rest (seconds)</span><input class="in num" inputmode="numeric" data-f="set-rest" value="${st.rest}" id="set-rest"><span class="muted small">Used when an exercise has no rest time of its own.</span></label>
       <label class="field"><span>Weekly sets per muscle target</span><input class="in num" inputmode="numeric" data-f="set-target" value="${st.target}" id="set-target"></label>
-      <label class="toggle"><input type="checkbox" data-f="set-rir" ${st.rir ? 'checked' : ''} id="set-rir"><span>Log reps in reserve (RIR) on each set</span></label>
+      <label class="toggle"><input type="checkbox" data-f="set-rir" ${st.rir ? 'checked' : ''} id="set-rir"><span>Log reps left in the tank (RIR) on each set</span></label>
+      <span class="muted small">Goals use it: easy sets move you up faster, all-out sets hold.</span>
+      <label class="toggle"><input type="checkbox" data-f="set-focus" ${st.focus ? 'checked' : ''} id="set-focus"><span>Focus mode: one exercise and one set at a time</span></label>
+      <label class="toggle"><input type="checkbox" data-f="set-restalert" ${st.restAlert ? 'checked' : ''} id="set-restalert"><span>Notify me when rest is over and the app is in the background</span></label>
+      <span class="muted small">Works on Android and computers. A locked iPhone pauses web apps, so there it alerts when you come back.</span>
     </section>
     <section class="card stack-s"><h2 class="h-sec">Plan and intensity</h2>
       <div class="field"><span>Plan</span><button class="btn" data-a="${S.plan ? 'go-schedule' : 'go-plans'}">${S.plan ? esc(S.plan.name) : 'Choose a plan'}</button></div>
@@ -1032,7 +1177,7 @@ function viewSettings() {
     <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Routines</h2><button class="btn btn--quiet" data-a="new-routine">New routine</button></div>
       <ul class="list">${S.routines.map((r) => `<li><button class="card row-btn" data-a="edit-routine" data-id="${r.id}"><span><b>${esc(r.name)}</b><br><span class="muted small">${esc(r.items.map((i) => map[i.exId]?.name).filter(Boolean).join(', '))}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul></section>
     <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Exercises</h2><button class="btn btn--quiet" data-a="edit-ex" data-id="">New exercise</button></div>
-      <ul class="list">${S.exercises.map((e) => `<li><button class="card row-btn" data-a="edit-ex" data-id="${e.id}"><span>${esc(e.name)}<br><span class="muted small">${esc(e.muscle)}${e.kind === 'cardio' ? '' : ` · ${e.repMin}–${e.repMax} reps · +${num(e.inc)} ${unit()} · ${e.rest || st.rest}s rest`}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul></section>
+      <ul class="list">${S.exercises.map((e) => `<li><button class="card row-btn" data-a="edit-ex" data-id="${e.id}"><span>${esc(e.name)}<br><span class="muted small">${esc(musclesTxt(e))}${e.kind === 'cardio' ? '' : ` · ${e.repMin}–${e.repMax} reps · +${num(e.inc)} ${unit()} · ${e.rest || st.rest}s rest`}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul></section>
     <section class="card stack-s"><h2 class="h-sec">Backup</h2>
       <p class="muted small">Your data lives on this device only. Export a backup now and then, and import it on a new phone or after clearing the browser.</p>
       <div class="row"><button class="btn" data-a="export">Export backup</button><label class="btn">Import backup<input type="file" accept="application/json,.json" data-f="import" class="sr" id="import-file"></label></div>
@@ -1162,6 +1307,8 @@ document.addEventListener('click', (ev) => {
       save();
       const ex = exById()[e.exId];
       if (s.done && S.active?.id === d.s) startRest(ex?.rest || S.settings.rest);
+      // Focus mode moves on to the next exercise once this one is done.
+      if (s.done && S.settings.focus && S.active?.id === d.s && !e.sets.some((x) => !x.done)) { ui.focusE = null; const nx = S.active.entries.find(isOpen); if (nx) ui.focusE = nx.id; }
       return render();
     }
     case 'cardio-done': {
@@ -1172,6 +1319,19 @@ document.addEventListener('click', (ev) => {
     }
     case 'set-add': { const e = entryOf(d); const l = e.sets[e.sets.length - 1] || {}; e.sets.push({ w: l.w ?? null, r: l.r ?? null, rir: null, done: false }); save(); return render(); }
     case 'set-remove': { const e = entryOf(d); e.sets.pop(); save(); return render(); }
+    case 'fx': {
+      const e = entryOf(d), s = e?.sets[d.i], ex = exById()[e?.exId];
+      if (!s) return;
+      if (d.k === 'w') {
+        const old = s.w, base = s.w ?? (isBarbell(ex) ? BAR[unit()] - Number(d.d) * (ex?.inc || 5) : 0);
+        s.w = Math.max(0, round(base + Number(d.d) * (ex?.inc || 5), 0.25));
+        e.sets.slice(Number(d.i) + 1).forEach((x) => { if (!x.done && x.w === old) x.w = s.w; });
+      } else s.r = Math.max(1, (s.r || 0) + Number(d.d));
+      save(); return render();
+    }
+    case 'fx-rir': { const s = entryOf(d)?.sets[d.i]; if (!s) return; const v = Number(d.v); s.rir = s.rir === v ? null : v; save(); return render(); }
+    case 'fx-move': { const s = findSession(d.s); if (s) moveFocus(s, Number(d.d)); return render(true); }
+    case 'focus-toggle': S.settings.focus = !S.settings.focus; save(); return render(true);
     case 'entry-up': case 'entry-down': {
       const s = findSession(d.s), i = s.entries.findIndex((e) => e.id === d.e), j = i + (d.a === 'entry-up' ? -1 : 1);
       [s.entries[i], s.entries[j]] = [s.entries[j], s.entries[i]]; save(); return render();
@@ -1222,7 +1382,7 @@ document.addEventListener('click', (ev) => {
       const go2 = () => {
         S.plan = { id: uid(), templateId: null, name: `${GOALS[dr.goal].name}: ${SPLITS[dr.split].name}`, goal: dr.goal, start: todayKey(), weeks: dr.weeks, days: [...dr.days], sessions: structuredClone(SPLITS[dr.split].sessions) };
         S.settings.intensity = dr.intensity; save(); if (!LIB) loadLib();
-        ui.stack = [{ tab: 'today' }, { name: 'schedule' }]; render(true); toast('Plan set. Pick exercises as you go.');
+        ui.stack = [{ tab: 'today' }, { name: 'schedule' }]; render(true); toast('Plan set. Exercises are picked for you; swap any from its Options.');
       };
       return S.plan ? confirmSheet('Replace your plan?', 'Your workouts stay in your history.', 'Replace', go2) : go2();
     }
@@ -1320,6 +1480,14 @@ document.addEventListener('change', async (ev) => {
     case 'set-rest': S.settings.rest = Math.max(0, Math.round(toNum(t.value) ?? 120)); return save();
     case 'set-target': S.settings.target = Math.max(1, Math.round(toNum(t.value) ?? 10)); return save();
     case 'set-rir': S.settings.rir = t.checked; return save();
+    case 'set-focus': S.settings.focus = t.checked; return save();
+    case 'set-restalert': {
+      if (!t.checked) { S.settings.restAlert = false; return save(); }
+      if (typeof Notification === 'undefined') { t.checked = false; return toast('This browser can’t show notifications. On iPhone, add the app to your Home Screen first.'); }
+      const p = await Notification.requestPermission().catch(() => 'denied');
+      S.settings.restAlert = p === 'granted'; t.checked = S.settings.restAlert; save();
+      return toast(S.settings.restAlert ? 'Rest alerts on.' : 'Notifications are blocked. Allow them in your browser settings.');
+    }
     case 'track': {
       const u = new Set(S.settings.untracked);
       if (t.checked) u.delete(d.id); else u.add(d.id);
@@ -1420,6 +1588,7 @@ async function importBackup(file) {
 document.getElementById('rest').addEventListener('click', (ev) => {
   const b = ev.target.closest('[data-rest]');
   if (!b || !S.active?.rest) return;
+  clearRestNotice();
   if (b.dataset.rest === 'skip') S.active.rest = null;
   else { S.active.rest.end += Number(b.dataset.rest) * 1000; S.active.rest.total = Math.max(S.active.rest.total, (S.active.rest.end - Date.now()) / 1000); S.active.rest.beeped = false; }
   save(); tick();

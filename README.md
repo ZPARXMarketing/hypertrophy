@@ -4,16 +4,21 @@ A workout logger built to make progressive overload automatic. It's an installab
 
 ## What it does
 
-- **Fast logging.** Start a routine and every set is pre-filled with today's target. Tap ✓ to log a set and the rest timer starts. Changing the weight on one set carries it to the unchecked sets below.
-- **Progressive overload.** Each exercise shows what you did last time and a goal for today. This uses double progression: add a rep to each set until every set reaches the top of the rep range, then add weight (the jump size is set per exercise).
+- **One button to start.** Today leads with what to train next (the plan's session or the next routine) and a big Start button. Other routines sit under "Other workouts".
+- **Focus mode.** One exercise and one set at a time: big weight and rep steppers, optional "reps left in the tank", then Log set. The rest timer starts and the next exercise comes up when one is done. "List" in the header switches to every set at once (and back); Settings turns it off.
+- **Progressive overload.** Each exercise shows what you did last time and a goal for today. This uses double progression: add a rep to each set until every set reaches the top of the rep range, then add weight (the jump size is set per exercise). Reps in reserve tune it: 3+ left adds 2 reps, 4+ left at the top doubles the weight jump, 0 left holds last time's target.
+- **Deloads and layoffs.** A lift stalled for 3 sessions gets a lighter day (about 10% off), at most once every 3 sessions. Back after 14+ days: start 10% lighter; 28+ days: 20%. Bodyweight-only lifts drop reps instead.
+- **Recovery-aware.** If the planned session's main muscles are still red-hot on the body map, Today offers the freshest other session. Doing one out of order doesn't skip the one it replaced.
+- **Barbell help.** Barbell lifts show plates per side for the set's weight and a warm-up ladder (bar, ~50%, ~70%, ~85%).
+- **Rest alert.** Optional notification when rest is over and the app is in the background. Works where the page keeps running (Android, desktop); a locked iPhone pauses web apps, so there it alerts on return.
 - **Feedback.** Personal records are flagged as they happen. The workout summary marks each exercise Up, Same or Down against last time. Lifts with no gain in 3 sessions are marked Stalled.
-- **Volume.** Weekly sets per muscle are shown against a target (10 by default, adjustable in Settings).
+- **Volume.** Weekly sets per body-map muscle (main target 1, helpers ½) against a target (10 by default, adjustable in Settings).
 - **Cardio.** Logs minutes, distance and heart rate, compares each session with the last one, and shows weekly minutes for the past 8 weeks.
 - **Bodyweight.** Daily weigh-ins with a 7-day average.
 - **History.** Every workout can be edited or deleted. Each exercise has a chart of its estimated 1RM.
 - **Backup.** Export and import a JSON file from Settings.
 - **Body map.** A front and back view of 14 muscle groups, coloured by recovery. Each checked set heats the muscles an exercise works: one set of a main exercise is yellow, two orange, three red, and helper muscles get half. Heat falls in a straight line, so a red muscle turns blue after the recovery window (3 days by default, changeable in Settings and per muscle). Every muscle has a live cooldown timer, and the map lists the muscles that are ready and longest since trained.
-- **Plans.** Four ready-made plans (full body 3 days and upper/lower 4 days, each for a full gym or no equipment) with every exercise picked: press Start and follow it. Or build your own long-term plan: goal, training days, 4–16 weeks and a session style (full body, upper/lower, push/pull/legs). Its sessions name muscle groups, and you pick an exercise for each as you go. The Schedule shows every week; missed days don't skip a session.
+- **Plans.** Four ready-made plans (full body 3 days and upper/lower 4 days, each for a full gym or no equipment) with every exercise picked: press Start and follow it. Or build your own long-term plan: goal, training days, 4–16 weeks and a session style (full body, upper/lower, push/pull/legs). Its sessions name muscle groups; starting one picks an exercise for each (the last one you used for that muscle, else a hand-picked move your equipment allows). Swap any from its Options. The Schedule shows every week; missed days don't skip a session.
 - **Intensity.** Light, Moderate or Hard sets the number of sets per plan exercise (2, 3 or 4) and how close to failure to go.
 - **Bonus sets.** Finish with every set done and the app offers an extra set for each of the day's muscles that isn't red yet.
 - **Accounts.** Start as a guest (data stays in the browser). Create an account at any time and everything the guest logged is saved to it, then synced across devices. Works offline and syncs when back online.
@@ -47,9 +52,9 @@ npx wrangler dev   # app + accounts API with a local database, on http://localho
 | --- | --- |
 | `index.html` | Shell, tab bar, rest timer, Legible boot |
 | `app.js` | Screens, state and events |
-| `logic.js` | Pure training logic: progression, PRs, trends, weekly stats |
+| `logic.js` | Pure training logic: progression (effort, deload, layoff), PRs, trends, weekly stats, plates, warm-ups |
 | `data.js` | Starter exercises and routines |
-| `plan.js` | Ready-made plans, custom splits, schedule, intensity, bonus sets |
+| `plan.js` | Ready-made plans, custom splits, rotation and schedule, recovery-aware choice, intensity, bonus sets |
 | `sync.js` | Account sync: merge and API calls |
 | `worker.js` | Cloudflare Worker: accounts API on D1 |
 | `body.js` | Muscle regions, recovery heat, equipment, no-equipment extras |
