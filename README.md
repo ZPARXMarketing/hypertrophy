@@ -22,9 +22,10 @@ A workout logger built to make progressive overload automatic. It's an installab
 - **Intensity.** Light, Moderate or Hard sets the number of sets per plan exercise (2, 3 or 4) and how close to failure to go.
 - **Bonus sets.** Finish with every set done and the app offers an extra set for each of the day's muscles that isn't red yet.
 - **Accounts.** Start as a guest (data stays in the browser). Create an account at any time and everything the guest logged is saved to it, then synced across devices. Works offline and syncs when back online.
-- **Exercise library.** Tap a muscle to see every exercise for it that your equipment allows, with start and finish photos that alternate to show the movement, the muscles it works and the steps. Set equipment from the Body tab or Settings (No equipment, Home, Full gym, or pick items).
+- **Exercise library.** Tap a muscle to see every exercise for it that your equipment allows, with start and finish photos that alternate to show the movement, the muscles it works and the steps. Set equipment in Settings: a preset (No equipment, Home, Full gym) or check items on the list.
+- **Session builder.** Tap + on any library exercise and choose where it goes: the current workout, a saved session, or a new one you name. After the first add, that session is the one you're building: a bar at the top shows it, and every + adds straight to it until you press Done. Edit a session to set sets and order, browse or search for more, or start it. Any workout can be saved as a session to reuse.
 
-The starter routine is a 4-day upper/lower split (Upper A, Lower A, Upper B, Lower B) plus a Cardio routine. The exercise library is preloaded, and everything can be edited.
+The starter sessions are a 4-day upper/lower split (Upper A, Lower A, Upper B, Lower B) plus a Cardio session. The exercise library is preloaded, and everything can be edited.
 
 ## Design
 
