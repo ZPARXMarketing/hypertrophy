@@ -451,6 +451,7 @@ function viewBody() {
   const eqBtn = `<button class="btn btn--quiet eq-btn" data-a="go-equip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10h2v4H2zM20 10h2v4h-2zM4 7h3v10H4zM17 7h3v10h-3zM7 11h10v2H7z"/></svg>${esc(equipLabel(equip()))}</button>`;
   return `${header('Body', { action: eqBtn })}
   <main class="wrap stack">
+    ${buildBar()}
     ${S.settings.equip ? '' : `<section class="card stack-s callout"><h2 class="h-sec">What can you train with?</h2>
       <p class="muted small">Exercise lists only show what you can do. Change it any time.</p>
       <div class="row">${PRESETS.map((p) => `<button class="btn ${p.id === 'gym' ? 'btn--primary' : ''}" data-a="equip-preset" data-id="${p.id}">${esc(p.name)}</button>`).join('')}
@@ -488,9 +489,10 @@ function viewMuscle(id) {
   const row = (x) => `<li class="exrow"><button class="card exrow__main" data-a="lib" data-id="${esc(x.id)}">
       ${x.img ? `<img class="thumb" crossorigin="anonymous" loading="lazy" decoding="async" src="${img(x.id, 0)}" alt="">` : `<span class="thumb thumb--fig">${figure(['traps', 'lats', 'lowerback', 'glutes', 'hamstrings', 'triceps'].includes(x.p[0]) ? 'back' : 'front', { hits: x })}</span>`}
       <span class="exrow__txt"><b>${esc(x.n)}</b><span class="muted small">${esc(EQUIP_NAME[x.e])} · ${LEVEL[x.l]}</span></span></button>
-    ${S.active ? `<button class="btn btn--sq exrow__add" data-a="lib-add" data-id="${esc(x.id)}" aria-label="Add ${esc(x.n)} to workout">+</button>` : ''}</li>`;
+    <button class="btn btn--sq exrow__add" data-a="quick-add" data-id="${esc(x.id)}" aria-label="Add ${esc(x.n)} to ${esc(buildR()?.name || 'a workout or session')}">+</button></li>`;
   return `${header(esc(r.name), { backBtn: true })}
   <main class="wrap stack">
+    ${buildBar()}
     <section class="stage stage--muscle">
       ${figs({ heat, sel: id }, 'figs--mini')}
       <div class="hero">
@@ -523,6 +525,7 @@ function viewLib(id) {
   const regs = (ids) => ids.map((r) => `<button class="btn chip-btn" data-a="muscle" data-id="${r}"><span class="dot" style="--c:${heatColor(x.p.includes(r) ? 1 : 0.62)}"></span>${esc(REGION[r].name)}</button>`).join('');
   return `${header(esc(x.n), { backBtn: true })}
   <main class="wrap stack">
+    ${buildBar()}
     ${x.img ? `<button class="flip" data-a="flip" aria-label="Pause or play the movement"><img crossorigin="anonymous" src="${img(x.id, 0)}" alt="${esc(x.n)}: start position"><img class="flip__b" crossorigin="anonymous" src="${img(x.id, 1)}" alt="${esc(x.n)}: end position">
       <span class="flip__lbl" aria-hidden="true"><span>Start</span><span>Finish</span></span></button>`
       : `<div class="card noimg"><p class="muted small">No photos for this one. Follow the steps below.</p></div>`}
@@ -530,21 +533,36 @@ function viewLib(id) {
     <section class="stage stage--hits"><h2 class="h-sec">What it works</h2>${figs({ hits }, 'figs--mini')}
       <div class="stack-s"><div class="row"><span class="small stage__k">Main</span>${regs(x.p)}</div>${x.s.length ? `<div class="row"><span class="small stage__k">Helps</span>${regs(x.s)}</div>` : ''}</div></section>
     <section class="card stack-s"><h2 class="h-sec">How to do it</h2><ol class="steps">${x.how.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></section>
-    <button class="btn btn--primary btn--block" data-a="lib-add" data-id="${esc(x.id)}">${S.active ? 'Add to workout' : 'Start a workout with this'}</button>
+    ${addButtons(x)}
     ${x.img ? '<p class="muted small center">Photos: free-exercise-db (public domain)</p>' : ''}
   </main>`;
 }
 
-function viewEquip() {
+// The library page's add buttons. Building a session: add straight to it. Filling a plan slot: fill it.
+function addButtons(x) {
+  if (ui.fillSlot) return `<button class="btn btn--primary btn--block" data-a="lib-add" data-id="${esc(x.id)}">Use this exercise</button>`;
+  const b = buildR();
+  if (!b) return `<button class="btn btn--primary btn--block" data-a="lib-add" data-id="${esc(x.id)}">Add to a workout or session</button>`;
+  return `${hasLib(b.items, x.id) ? `<p class="muted small center">Already in ${esc(b.name)}.</p>` : ''}
+    <button class="btn btn--primary btn--block" data-a="add-to" data-to="${b.id}" data-id="${esc(x.id)}">Add to ${esc(b.name)}</button>
+    <button class="btn btn--block" data-a="lib-add" data-id="${esc(x.id)}">Add somewhere else</button>`;
+}
+
+// Presets plus every item as a checklist. Used in Settings and on the Equipment page.
+function equipControls() {
   const on = new Set(equip());
-  return `${header('Equipment', { backBtn: true })}
-  <main class="wrap stack">
-    <p class="muted">Set what you can use before a workout. Exercise lists only show moves you can do with it.</p>
-    <div class="seg seg--wrap" role="group" aria-label="Presets">${PRESETS.map((p) => {
+  return `<div class="seg seg--wrap" role="group" aria-label="Presets">${PRESETS.map((p) => {
       const is = S.settings.equip && p.equip.length === on.size && p.equip.every((e) => on.has(e));
       return `<button class="seg__b ${is ? 'is-on' : ''}" aria-pressed="${!!is}" data-a="equip-preset" data-id="${p.id}">${esc(p.name)}</button>`;
     }).join('')}</div>
-    <section class="card stack-s">${EQUIPMENT.map((e) => `<label class="toggle"><input type="checkbox" data-f="equip" data-id="${e.id}" ${on.has(e.id) ? 'checked' : ''} ${e.always ? 'disabled' : ''} id="eq-${e.id}"><span>${esc(e.name)}${e.always ? ' <span class="muted small">(always on)</span>' : ''}</span></label>`).join('')}</section>
+    <ul class="checklist" aria-label="Equipment you have">${EQUIPMENT.map((e) => `<li><label class="toggle"><input type="checkbox" data-f="equip" data-id="${e.id}" ${on.has(e.id) ? 'checked' : ''} ${e.always ? 'disabled' : ''} id="eq-${e.id}"><span>${esc(e.name)}${e.always ? ' <span class="muted small">(always on)</span>' : ''}</span></label></li>`).join('')}</ul>`;
+}
+
+function viewEquip() {
+  return `${header('Equipment', { backBtn: true })}
+  <main class="wrap stack">
+    <p class="muted">Set what you can use before a workout. Exercise lists only show moves you can do with it.</p>
+    <section class="card stack-s">${equipControls()}</section>
     <button class="btn btn--primary btn--block" data-a="back">Done</button>
   </main>`;
 }
@@ -573,6 +591,54 @@ function addLibToWorkout(libId) {
   S.active.entries.push(newEntry(ex, 3, S.active.date));
   save(); tab('today'); toast(`${ex.name} added. Check off sets to heat it up.`);
   setTimeout(() => scrollTo(0, document.body.scrollHeight), 0);
+}
+
+// ---------- session builder ----------
+// Browsing the library, "Add" asks where it goes: the current workout, a saved session, or a new
+// one. Once you add to a session it becomes the one you're building, so later adds go straight in.
+const buildR = () => S.routines.find((r) => r.id === ui.build) || null;
+const exCount = (n) => `${n} ${n === 1 ? 'exercise' : 'exercises'}`;
+const hasLib = (items, libId) => { const map = exById(); return items.some((i) => libIdOf(map[i.exId]) === libId); };
+
+function buildBar() {
+  const r = buildR();
+  if (!r) return '';
+  return `<section class="card build-bar" aria-label="Session you are building">
+    <span class="grow"><span class="muted small">Building</span><br><b>${esc(r.name)}</b> <span class="muted small">· ${exCount(r.items.length)}</span></span>
+    <button class="btn" data-a="edit-routine" data-id="${r.id}">Review</button><button class="btn btn--primary" data-a="build-end">Done</button></section>`;
+}
+
+function addSheet(libId) {
+  const x = LIB_BY?.[libId];
+  if (!x) return;
+  ui.addLib = libId;
+  const row = (to, title, sub, has) => `<li><button class="card row-btn" data-a="add-to" data-to="${esc(to)}"><span><b>${esc(title)}</b><br><span class="muted small">${esc(sub)}${has ? ' · already in it' : ''}</span></span><span aria-hidden="true">+</span></button></li>`;
+  const el = document.getElementById('sheet');
+  el.innerHTML = `<div class="sheet__card" role="dialog" aria-modal="true" aria-labelledby="sheet-t">
+    <h2 id="sheet-t" class="h-sec">Add ${esc(x.n)} to…</h2>
+    <ul class="list">${S.active ? row('active', 'Current workout', exCount(S.active.entries.length), hasLib(S.active.entries, libId)) : row('start', 'Start a workout now', 'Begin logging with this exercise')}</ul>
+    <form class="stack-s" data-form="new-session"><label class="field"><span>New session</span>
+      <span class="row-tight"><input class="in grow" name="name" placeholder="Name it, e.g. Push day" id="new-session-name" autocomplete="off"><button class="btn btn--primary">Create</button></span></label></form>
+    ${S.routines.length ? `<h3 class="h-sec small-caps">Saved sessions</h3><ul class="list">${S.routines.map((r) => row(r.id, r.name, exCount(r.items.length), hasLib(r.items, libId))).join('')}</ul>` : ''}
+    <div class="row-end"><button class="btn" data-a="sheet-no">Cancel</button></div></div>`;
+  el.hidden = false;
+}
+
+function addLibTo(to, libId) {
+  closeSheet();
+  if (!LIB_BY?.[libId]) return;
+  if (to === 'start') return addLibToWorkout(libId);
+  const ex = ensureExercise(libId);
+  if (to === 'active') {
+    if (!S.active) return;
+    S.active.entries.push(newEntry(ex, 3, S.active.date)); save(); render();
+    return toast(`${ex.name} added to your workout.`);
+  }
+  const r = S.routines.find((x) => x.id === to);
+  if (!r) return;
+  r.items.push({ exId: ex.id, sets: ex.kind === 'cardio' ? 1 : 3 });
+  ui.build = r.id; save(); render();
+  toast(`Added to ${r.name} (${exCount(r.items.length)}). Keep browsing to add more.`);
 }
 
 // Coloured dots for what an exercise works, in the muscle's current heat.
@@ -879,7 +945,7 @@ function viewToday() {
     </section>
     ${bodyCard()}
     <details class="more card"><summary class="h-sec">Other workouts</summary>
-      <div class="stack-s more__in"><div class="sec-head"><span class="muted small">${S.routines.length} routines</span><button class="btn btn--quiet" data-a="new-routine">New routine</button></div>
+      <div class="stack-s more__in"><div class="sec-head"><span class="muted small">${S.routines.length} saved ${S.routines.length === 1 ? 'session' : 'sessions'}</span><button class="btn btn--quiet" data-a="new-routine">New session</button></div>
       <ul class="list">${S.routines.map(routineCard).join('')}</ul>
       <button class="btn btn--block" data-a="start" data-id="">Empty workout</button>
       ${S.plan ? '' : '<button class="btn btn--block" data-a="go-plans">Choose a plan</button>'}</div>
@@ -1014,6 +1080,7 @@ function viewWorkout(session, live) {
       : focus ? session.entries.filter((e) => e.slot).map((e) => slotCard(session, e)).join('') + focusCard(session)
       : session.entries.map((e, i) => (e.slot ? slotCard(session, e) : exerciseCard(session, e, live, i, session.entries.length))).join('')}
     <button class="btn btn--block" data-a="pick" data-target="session:${session.id}">Add exercise</button>
+    ${!session.routineId && session.entries.some((e) => !e.slot) ? `<button class="btn btn--block" data-a="save-as-session" data-s="${session.id}">Save as a session to reuse</button>` : ''}
     <label class="field"><span>Notes</span><textarea class="in" rows="2" data-f="note" data-s="${session.id}" id="note-${session.id}" placeholder="Sleep, energy, anything that hurt">${esc(session.note)}</textarea></label>
     ${live ? '<button class="btn btn--quiet danger" data-a="discard">Discard workout</button>'
       : `<button class="btn btn--quiet danger" data-a="session-delete" data-id="${session.id}">Delete this workout</button>`}
@@ -1170,11 +1237,13 @@ function viewSettings() {
       <div class="field"><span>Recovery time after a hard session</span>
         <div class="stepper" role="group" aria-label="Default recovery time"><button class="btn btn--sq" data-a="rh-default" data-d="-12" aria-label="Half a day less">−</button><span class="num stepper__v">${daysTxt(st.recoveryH)}</span><button class="btn btn--sq" data-a="rh-default" data-d="12" aria-label="Half a day more">+</button></div>
         <span class="muted small">How long a muscle worked to red takes to turn blue again. Set a different time per muscle on its page.</span></div>
-      <div class="field"><span>Equipment</span><button class="btn" data-a="go-equip">${esc(equipLabel(equip()))}</button></div>
     </section>
+    <section class="card stack-s"><h2 class="h-sec">Equipment</h2>
+      <p class="muted small">Check what you have. Exercise lists only show moves you can do with it.</p>
+      ${equipControls()}</section>
     <section class="card stack-s"><h2 class="h-sec">Text and theme</h2><p class="muted small">Font, size, spacing, contrast and six themes, kept readable by the Legible design system.</p>
       <button class="btn" data-a="reader">Open reading settings</button></section>
-    <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Routines</h2><button class="btn btn--quiet" data-a="new-routine">New routine</button></div>
+    <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Saved sessions</h2><button class="btn btn--quiet" data-a="new-routine">New session</button></div>
       <ul class="list">${S.routines.map((r) => `<li><button class="card row-btn" data-a="edit-routine" data-id="${r.id}"><span><b>${esc(r.name)}</b><br><span class="muted small">${esc(r.items.map((i) => map[i.exId]?.name).filter(Boolean).join(', '))}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul></section>
     <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Exercises</h2><button class="btn btn--quiet" data-a="edit-ex" data-id="">New exercise</button></div>
       <ul class="list">${S.exercises.map((e) => `<li><button class="card row-btn" data-a="edit-ex" data-id="${e.id}"><span>${esc(e.name)}<br><span class="muted small">${esc(musclesTxt(e))}${e.kind === 'cardio' ? '' : ` · ${e.repMin}–${e.repMax} reps · +${num(e.inc)} ${unit()} · ${e.rest || st.rest}s rest`}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul></section>
@@ -1190,13 +1259,20 @@ function viewRoutine(id) {
   const r = S.routines.find((x) => x.id === id);
   if (!r) return viewSettings();
   const map = exById();
-  return `${header('Edit routine', { backBtn: true })}<main class="wrap stack">
+  return `${header('Edit session', { backBtn: true })}<main class="wrap stack">
     <label class="field"><span>Name</span><input class="in" data-f="r-name" data-id="${id}" value="${esc(r.name)}" id="r-name"></label>
+    <ol class="steps-build">
+      <li><b>Browse</b> by muscle and tap <b>+</b> on anything you like.</li>
+      <li>Set the sets and order here.</li>
+      <li>Press <b>Start</b> when you train. It also shows on Today under Other workouts.</li></ol>
+    <div class="grid2"><button class="btn btn--primary" data-a="build-browse" data-id="${id}">Browse by muscle</button>
+      <button class="btn" data-a="pick" data-target="routine:${id}">Search exercises</button></div>
+    ${r.items.length ? '' : '<div class="card empty"><p>No exercises yet.</p></div>'}
     <ul class="list">${r.items.map((it, i) => `<li class="card r-item"><span class="grow">${esc(map[it.exId]?.name || 'Deleted exercise')}</span>
       <span class="stepper" role="group" aria-label="Sets"><button class="btn btn--sq" data-a="r-sets" data-id="${id}" data-i="${i}" data-d="-1" aria-label="Fewer sets">−</button><span class="num">${it.sets} ${it.sets === 1 ? 'set' : 'sets'}</span><button class="btn btn--sq" data-a="r-sets" data-id="${id}" data-i="${i}" data-d="1" aria-label="More sets">+</button></span>
       <span class="row-tight">${i > 0 ? `<button class="btn btn--sq" data-a="r-move" data-id="${id}" data-i="${i}" data-d="-1" aria-label="Move up">↑</button>` : ''}${i < r.items.length - 1 ? `<button class="btn btn--sq" data-a="r-move" data-id="${id}" data-i="${i}" data-d="1" aria-label="Move down">↓</button>` : ''}<button class="btn btn--sq danger" data-a="r-del-item" data-id="${id}" data-i="${i}" aria-label="Remove">✕</button></span></li>`).join('')}</ul>
-    <button class="btn btn--block" data-a="pick" data-target="routine:${id}">Add exercise</button>
-    <button class="btn btn--quiet danger" data-a="r-delete" data-id="${id}">Delete routine</button>
+    ${r.items.length ? `<button class="btn btn--primary btn--block" data-a="start" data-id="${id}">Start this session</button>` : ''}
+    <button class="btn btn--quiet danger" data-a="r-delete" data-id="${id}">Delete session</button>
   </main>`;
 }
 
@@ -1351,7 +1427,19 @@ document.addEventListener('click', (ev) => {
         fillSlot(f.s, f.e, ensureExercise(d.id)); tab('today');
         return setTimeout(() => document.getElementById(`e-${f.e}`)?.scrollIntoView({ block: 'center' }), 0);
       }
-      return addLibToWorkout(d.id);
+      return addSheet(d.id);
+    }
+    case 'quick-add': return buildR() ? addLibTo(ui.build, d.id) : addSheet(d.id);
+    case 'add-to': return addLibTo(d.to, d.id || ui.addLib);
+    case 'build-browse': ui.build = d.id; return tab('body');
+    case 'build-end': { const r = buildR(); ui.build = null; render(); return r && toast(`${r.name} saved. Start it from Today, under Other workouts.`); }
+    case 'save-as-session': {
+      const s = findSession(d.s);
+      if (!s) return;
+      const items = s.entries.filter((e) => !e.slot && exById()[e.exId]).map((e) => ({ exId: e.exId, sets: e.cardio ? 1 : Math.max(1, e.sets.length) }));
+      const r = { id: uid(), name: s.name === 'Workout' ? `Session ${S.routines.length + 1}` : s.name, items };
+      S.routines.push(r); save(); go({ name: 'routine', id: r.id });
+      return toast('Saved. Rename it here if you like.');
     }
     case 'go-plans': return go({ name: 'plans' });
     case 'go-plan-build': ui.draft = null; return go({ name: 'plan-build' });
@@ -1434,12 +1522,12 @@ document.addEventListener('click', (ev) => {
         S.routines.forEach((r) => { r.items = r.items.filter((i) => i.exId !== d.id); });
         save(); back();
       }, true);
-    case 'new-routine': { const r = { id: uid(), name: 'New routine', items: [] }; S.routines.push(r); save(); return go({ name: 'routine', id: r.id }); }
+    case 'new-routine': { const r = { id: uid(), name: `Session ${S.routines.length + 1}`, items: [] }; S.routines.push(r); save(); return go({ name: 'routine', id: r.id }); }
     case 'edit-routine': return go({ name: 'routine', id: d.id });
     case 'r-sets': { const it = S.routines.find((r) => r.id === d.id).items[d.i]; it.sets = Math.max(1, Math.min(10, it.sets + Number(d.d))); save(); return render(); }
     case 'r-move': { const items = S.routines.find((r) => r.id === d.id).items, i = Number(d.i), j = i + Number(d.d); [items[i], items[j]] = [items[j], items[i]]; save(); return render(); }
     case 'r-del-item': { S.routines.find((r) => r.id === d.id).items.splice(d.i, 1); save(); return render(); }
-    case 'r-delete': return confirmSheet('Delete routine?', 'Workouts you already logged with it stay in your history.', 'Delete', () => { S.routines = S.routines.filter((r) => r.id !== d.id); tombstone(S, 'routines', d.id); save(); back(); }, true);
+    case 'r-delete': return confirmSheet('Delete session?', 'Workouts you already logged with it stay in your history.', 'Delete', () => { S.routines = S.routines.filter((r) => r.id !== d.id); tombstone(S, 'routines', d.id); save(); back(); }, true);
     case 'unit': S.settings.unit = d.u; save(); return render();
     case 'reader': return document.querySelector('legible-reader')?.toggle(true);
     case 'export': return exportBackup();
@@ -1514,6 +1602,11 @@ document.addEventListener('submit', (ev) => {
     save(); render(); return toast('Weight logged for today.');
   }
   if (['auth', 'password', 'delete-acct'].includes(f.dataset.form)) return submitAccount(f);
+  if (f.dataset.form === 'new-session') {
+    const r = { id: uid(), name: String(new FormData(f).get('name') || '').trim() || `Session ${S.routines.length + 1}`, items: [] };
+    S.routines.push(r);
+    return addLibTo(r.id, ui.addLib);
+  }
   if (f.dataset.form === 'ex') {
     const fd = new FormData(f), g = (k) => fd.get(k);
     const kind = g('kind');
