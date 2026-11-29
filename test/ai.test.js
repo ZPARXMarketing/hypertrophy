@@ -17,8 +17,15 @@ test('candidates only include exercises the equipment allows, plus cardio', () =
 const IN = { description: 'push day', equipName: 'Bodyweight', unit: 'lb', intensity: 'hard' };
 const LIST = [['Pushups', 'Pushups', 'chest']];
 
-test('DeepSeek is the default: JSON mode with the shape spelled out in the prompt', () => {
+test('OpenRouter running DeepSeek is the default, with strict structured output', () => {
   const body = request(IN, LIST);
+  assert.equal(body.model, 'deepseek/deepseek-v4.1-flash');
+  assert.equal(body.response_format.json_schema.strict, true);
+  assert.equal(body.max_tokens, 3000);
+});
+
+test('DeepSeek direct: JSON mode with the shape spelled out in the prompt', () => {
+  const body = request(IN, LIST, { provider: 'deepseek' });
   assert.equal(body.model, 'deepseek-chat');
   assert.deepEqual(body.response_format, { type: 'json_object' });
   assert.match(body.messages[0].content, /JSON/);
@@ -33,7 +40,8 @@ test('OpenAI uses strict structured output; a model can be named', () => {
   assert.equal(body.model, 'm1');
   assert.equal(body.response_format.json_schema.strict, true);
   assert.equal(request(IN, LIST, { provider: 'openai' }).model, PROVIDERS.openai.model);
-  assert.equal(request(IN, LIST, { provider: 'nope' }).model, PROVIDERS.deepseek.model);
+  assert.equal(request(IN, LIST, { provider: 'nope' }).model, PROVIDERS.openrouter.model);
+  assert.equal(body.max_completion_tokens, 3000);
 });
 
 test('every object in the schema is strict (all fields required, none extra)', () => {

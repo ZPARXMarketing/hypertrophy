@@ -1,16 +1,19 @@
 // AI workout maker. Pure: no DOM, no storage, no network. Shared by app.js (the user's own key,
 // straight to the provider) and worker.js (the server's key). Tested in test/ai.test.js.
-// DeepSeek is the default; OpenAI is the other choice. Both speak the Chat Completions format.
+// DeepSeek through OpenRouter is the default; DeepSeek direct and OpenAI are the other choices.
+// All three speak the Chat Completions format and accept calls straight from a browser.
 //
 // The model only picks from exercises the app knows (the library filtered by the user's equipment),
 // so every exercise it returns has photos, muscles and progression already. Anything else is dropped.
 
-// json: 'schema' = strict JSON-schema output (OpenAI); 'object' = JSON mode, shape given in the prompt (DeepSeek).
+// json: 'schema' = strict JSON-schema output; 'object' = JSON mode, shape given in the prompt (DeepSeek's own API).
+// tokens: the name of the reply-length cap each API reads.
 export const PROVIDERS = {
-  deepseek: { name: 'DeepSeek', url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-chat', json: 'object', keys: 'platform.deepseek.com' },
-  openai: { name: 'OpenAI', url: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4.1-mini', json: 'schema', keys: 'platform.openai.com' },
+  openrouter: { name: 'OpenRouter', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'deepseek/deepseek-v4.1-flash', json: 'schema', tokens: 'max_tokens', keys: 'openrouter.ai/keys' },
+  deepseek: { name: 'DeepSeek', url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-chat', json: 'object', tokens: 'max_tokens', keys: 'platform.deepseek.com' },
+  openai: { name: 'OpenAI', url: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4.1-mini', json: 'schema', tokens: 'max_completion_tokens', keys: 'platform.openai.com' },
 };
-export const DEFAULT_PROVIDER = 'deepseek';
+export const DEFAULT_PROVIDER = 'openrouter';
 export const providerOf = (id) => PROVIDERS[id] || PROVIDERS[DEFAULT_PROVIDER];
 export const MAX_DESC = 1000;        // characters the user can type
 export const MAX_CANDIDATES = 600;   // exercises sent to the model
@@ -91,11 +94,11 @@ export function request(input, list, { provider = DEFAULT_PROVIDER, model = '' }
   const body = { model: clean(model, 80) || p.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };
   if (p.json === 'schema') {
     body.response_format = { type: 'json_schema', json_schema: { name: 'workout', strict: true, schema: SCHEMA } };
-    body.max_completion_tokens = 3000;
+    body[p.tokens] = 3000;
   } else {
     body.messages[0].content += `\nReply with one JSON object only, exactly this shape (days: 0=Sun..6=Sat, empty with weeks 0 for a one-off workout):\n${JSON.stringify(EXAMPLE)}`;
     body.response_format = { type: 'json_object' };
-    body.max_tokens = 3000;
+    body[p.tokens] = 3000;
   }
   return body;
 }
