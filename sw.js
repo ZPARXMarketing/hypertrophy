@@ -1,7 +1,7 @@
 // Offline shell. Bump VERSION whenever a shipped file changes so phones pick up the new build.
-const VERSION = 'hyp-v5';
+const VERSION = 'hyp-v6';
 const SHELL = [
-  './', 'index.html', 'app.css', 'app.js', 'logic.js', 'data.js', 'body.js', 'bodymap.js', 'plan.js', 'sync.js', 'library.json', 'manifest.webmanifest',
+  './', 'index.html', 'app.css', 'app.js', 'logic.js', 'data.js', 'body.js', 'bodymap.js', 'plan.js', 'sync.js', 'ai.js', 'library.json', 'manifest.webmanifest',
   'vendor/legible/tokens.css', 'vendor/legible/legible-reader.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/apple-touch-icon.png',
 ];

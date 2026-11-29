@@ -1,6 +1,8 @@
 // Accounts API for Hypertrophy, on Cloudflare Workers + D1. Everything else is a static asset.
 // Routes (all JSON): POST /api/signup, POST /api/login, POST /api/logout, GET /api/me,
 // GET /api/data, PUT /api/data, POST /api/password, DELETE /api/account.
+// AI (no account needed): GET /api/ai says whether this server has a key; POST /api/ai/workout makes
+// a workout with the server's OPENAI_API_KEY (a Worker secret), AI_DAILY_LIMIT uses per visitor a day.
 // Passwords: PBKDF2-SHA256, 100,000 iterations (the Workers maximum), 16-byte salt.
 // Sessions: random 32-byte token in an HttpOnly cookie; only its SHA-256 is stored.
 
@@ -10,6 +12,8 @@ const ITER = 100000;
 const MAX_FAILS = 10, FAIL_WINDOW = 15 * 60e3;
 const MAX_DATA = 1_800_000; // bytes after gzip; D1 rows hold 2 MB
 
+import { OPENAI_URL, request as aiRequest, checkBody, DEFAULT_MODEL } from './ai.js';
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, pw_hash TEXT NOT NULL, pw_salt TEXT NOT NULL, pw_iter INTEGER NOT NULL, created INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL)`,
@@ -17,6 +21,8 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS data (user_id INTEGER PRIMARY KEY, rev INTEGER NOT NULL, body BLOB NOT NULL, updated INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS attempts (email TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS attempts_email ON attempts(email, at)`,
+  `CREATE TABLE IF NOT EXISTS ai_uses (who TEXT NOT NULL, at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS ai_uses_who ON ai_uses(who, at)`,
 ];
 let ready = null;
 const init = (db) => (ready ||= db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { ready = null; throw e; }));
@@ -84,6 +90,46 @@ async function tooManyFails(db, email) {
   const since = Date.now() - FAIL_WINDOW;
   const r = await db.prepare('SELECT COUNT(*) AS n FROM attempts WHERE email = ? AND at > ?').bind(email, since).first();
   return r.n >= MAX_FAILS;
+}
+
+// ---------- AI ----------
+// The server's key is used only when the visitor has none of their own (theirs goes from the
+// browser straight to OpenAI and never reaches this server).
+const DAY = 86400e3;
+async function aiRoute(req, env, url, path) {
+  const key = env.OPENAI_API_KEY;
+  if (path === 'ai' && req.method === 'GET') return json({ server: !!key });
+  if (path !== 'ai/workout' || req.method !== 'POST') return err(404, 'Not found.');
+  const origin = req.headers.get('Origin');
+  if (origin && origin !== url.origin) return err(403, 'Wrong origin.');
+  if (!(req.headers.get('Content-Type') || '').startsWith('application/json')) return err(415, 'Send JSON.');
+  if (!key) return err(503, 'This server has no AI key. Add your own OpenAI key in Settings → AI coach.');
+  if (Number(req.headers.get('Content-Length') || 0) > 100_000) return err(413, 'Too much to send.');
+  const c = checkBody(await req.json().catch(() => ({})));
+  if (c.error) return err(400, c.error);
+
+  // Per-visitor daily cap, counted by a hash of the IP (no IP is stored). Needs the D1 database.
+  const db = env.DB, limit = Math.max(1, Number(env.AI_DAILY_LIMIT) || 20);
+  let who = null;
+  if (db) {
+    await init(db);
+    who = await sha256(`ai:${req.headers.get('CF-Connecting-IP') || 'unknown'}`);
+    const r = await db.prepare('SELECT COUNT(*) AS n FROM ai_uses WHERE who = ? AND at > ?').bind(who, Date.now() - DAY).first();
+    if (r.n >= limit) return err(429, `That’s today’s ${limit} free AI workouts. Try again tomorrow, or add your own OpenAI key in Settings → AI coach.`);
+  }
+
+  const res = await fetch(OPENAI_URL, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(aiRequest(c.input, c.list, env.OPENAI_MODEL || DEFAULT_MODEL)),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) { console.error('openai', res.status, data?.error?.message); return err(502, 'The AI service didn’t answer. Try again in a minute.'); }
+  if (db) await db.batch([
+    db.prepare('INSERT INTO ai_uses (who, at) VALUES (?, ?)').bind(who, Date.now()),
+    db.prepare('DELETE FROM ai_uses WHERE at < ?').bind(Date.now() - DAY),
+  ]);
+  return json(data);
 }
 
 // ---------- routes ----------
@@ -190,7 +236,8 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
-    try { return await route(req, env, url); }
+    const path = url.pathname.replace(/^\/api\//, '');
+    try { return await (path === 'ai' || path.startsWith('ai/') ? aiRoute(req, env, url, path) : route(req, env, url)); }
     catch (e) { console.error(e); return err(500, 'Something went wrong. Try again.'); }
   },
 };

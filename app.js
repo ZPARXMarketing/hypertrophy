@@ -10,6 +10,7 @@ import {
 import { FIGURE } from './bodymap.js';
 import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, rotation, freshest, bonusSets } from './plan.js';
 import { merge, tombstone, api } from './sync.js';
+import { OPENAI_URL, DEFAULT_MODEL, MAX_DESC, candidates, request as aiRequest, replyText, parse as aiParse } from './ai.js';
 
 // ---------- state ----------
 const KEY = 'hypertrophy.v1';
@@ -752,6 +753,8 @@ function viewPlans() {
   const order = [...PLANS].sort((a, b) => ((a.equip === 'gym') === gym ? -1 : 1) - ((b.equip === 'gym') === gym ? -1 : 1));
   return `${header('Plans', { backBtn: true })}
   <main class="wrap stack">
+    <section class="card stack-s"><h2 class="h-sec">Or describe it</h2><p class="muted small">Tell the AI coach your goal, days, time and injuries. It builds a plan from exercises your equipment allows.</p>
+      <button class="btn btn--primary" data-a="go-ai">Open AI coach</button></section>
     <section class="stack-s"><h2 class="h-sec">Ready-made: just press Start</h2><ul class="list">${order.map(card).join('')}</ul></section>
     <section class="card stack-s"><h2 class="h-sec">Build your own long-term plan</h2>
       <p class="muted small">Pick a goal, how many days a week and for how long. Each session focuses on muscle groups, and you choose the exercises as you go.</p>
@@ -939,6 +942,7 @@ function viewToday() {
   return `${header('Today')}
   <main class="wrap stack">
     ${heroCard()}
+    <button class="card row-btn ai-cta" data-a="go-ai"><span><b>Describe it, AI builds it</b><br><span class="muted small">Tell the AI coach what you want: a workout or a whole plan.</span></span><span aria-hidden="true">›</span></button>
     <section class="stats" aria-label="This week">
       ${[['Workouts', a.count, b.count], ['Sets', totalSets(a), totalSets(b)], ['Cardio min', a.cardioMin, b.cardioMin]].map(([l, v, p]) => `
       <div class="stat"><span class="stat__label">${l}</span><span class="stat__val num">${num(v)}</span><span class="small muted">Last week ${num(p)}</span></div>`).join('')}
@@ -1218,6 +1222,7 @@ function viewSettings() {
   const st = S.settings, map = exById();
   return `${header('Settings')}<main class="wrap stack">
     ${accountSection()}
+    ${aiSettings()}
     <section class="card stack-s"><h2 class="h-sec">Training</h2>
       <div class="field"><span>Weight unit</span><div class="seg" role="group" aria-label="Weight unit">${['lb', 'kg'].map((u) => `<button class="seg__b ${st.unit === u ? 'is-on' : ''}" aria-pressed="${st.unit === u}" data-a="unit" data-u="${u}">${u}</button>`).join('')}</div>
         <span class="muted small">Relabels the app. It doesn’t convert weights already logged.</span></div>
@@ -1303,6 +1308,117 @@ function viewExEdit(id, target) {
   </form></main>`;
 }
 
+// ---------- AI coach ----------
+// Describe a workout in words; the AI picks from exercises the app knows and your equipment allows.
+// Your own OpenAI key (Settings) goes from this device straight to OpenAI and is never synced or
+// exported. Without one, the server's key is used if the site has one (/api/ai/workout).
+const AIKEY = 'hypertrophy.ai';
+let aiCfg = (() => { try { return { key: '', model: '', ...JSON.parse(localStorage.getItem(AIKEY) || '{}') }; } catch { return { key: '', model: '' }; } })();
+const saveAi = () => { try { localStorage.setItem(AIKEY, JSON.stringify(aiCfg)); } catch { /* storage blocked */ } };
+let aiServer = null; // null: not asked yet; true/false: whether this site has a key
+const askServer = () => api('ai').then((r) => { aiServer = !!r.data?.server; render(); }).catch(() => { aiServer = false; render(); });
+const aiReady = () => !!aiCfg.key || aiServer === true;
+const AI_IDEAS = [
+  '45 minutes, chest and back, I have dumbbells and a bench',
+  '3 days a week to build muscle, full gym, bad left shoulder',
+  'Quick 20-minute no-equipment leg workout',
+  '5-day push pull legs split for strength',
+];
+const refName = (ref) => exById()[ref]?.name || LIB_BY[ref]?.n || ref;
+
+async function aiMake(desc) {
+  ui.ai = { ...ui.ai, desc, busy: true, err: '', result: null }; render();
+  try {
+    if (!navigator.onLine) throw new Error('You’re offline. Connect to the internet and try again.');
+    if (!LIB) await loadLib();
+    if (!LIB) throw new Error('Couldn’t load the exercise list. Try again.');
+    const eq = equip();
+    const list = candidates(LIB, eq, S.exercises.filter((e) => e.kind === 'cardio'));
+    const input = { description: desc, equipName: eq.map((e) => EQUIP_NAME[e]).filter(Boolean).join(', '), unit: unit(), intensity: S.settings.intensity };
+    let data;
+    if (aiCfg.key) {
+      const res = await fetch(OPENAI_URL, { method: 'POST', headers: { Authorization: `Bearer ${aiCfg.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(aiRequest(input, list, aiCfg.model || DEFAULT_MODEL)) });
+      data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(res.status === 401 ? 'OpenAI didn’t accept your key. Check it in Settings → AI coach.' : `OpenAI said: ${data?.error?.message || `error ${res.status}`}`);
+    } else {
+      const r = await api('ai/workout', { method: 'POST', body: { ...input, candidates: list } });
+      if (!r.ok) throw new Error(r.data?.error || 'Couldn’t reach the AI. Try again.');
+      data = r.data;
+    }
+    ui.ai.result = aiParse(replyText(data), list.map((c) => c[0]));
+  } catch (e) { ui.ai.err = e.message || 'Something went wrong. Try again.'; }
+  ui.ai.busy = false; render();
+}
+
+// The AI's sessions as the app's own: refs become your exercises (library copies are made once).
+const aiItems = (ses) => ses.items.map((it) => ({ ex: resolveRef(it.ref), sets: it.sets })).filter((x) => x.ex);
+function aiSaveSessions(res) {
+  const made = res.sessions.map((ses) => ({ id: uid(), name: ses.name, items: aiItems(ses).map((x) => ({ exId: x.ex.id, sets: x.sets })) }));
+  S.routines.push(...made); save();
+  return made;
+}
+function aiStart(res, i) {
+  if (S.active) { tab('today'); return toast('Finish or discard the current workout first.'); }
+  const ses = res.sessions[i], now = new Date().toISOString();
+  S.active = { id: uid(), name: ses.name, routineId: null, date: now, note: ses.note || '', rest: null, entries: aiItems(ses).map((x) => newEntry(x.ex, x.sets, now)) };
+  ui.focusE = null; save(); keepAwake(true); tab('today'); toast('Workout started. Goals come from your history.');
+}
+function aiPlan(res) {
+  const n = res.sessions.length;
+  const days = res.days.length ? res.days : DEFAULT_DAYS[Math.max(2, Math.min(6, n))];
+  const go2 = () => {
+    S.plan = { id: uid(), templateId: null, name: res.title, goal: 'muscle', start: todayKey(), weeks: res.weeks || 8, days: [...days], sessions: res.sessions.map((x) => ({ name: x.name, items: x.items.map((it) => ({ ...it })), focus: [] })) };
+    save(); ui.stack = [{ tab: 'today' }, { name: 'schedule' }]; render(true); toast('Plan set. Your first session is on Today.');
+  };
+  return S.plan ? confirmSheet('Replace your plan?', 'Your workouts stay in your history.', 'Replace', go2) : go2();
+}
+
+function aiResult(res) {
+  const many = res.sessions.length > 1;
+  return `<section class="card stack-s ai-result" aria-live="polite">
+    <span class="small-caps">Built for you</span>
+    <h2 class="hero-card__t">${esc(res.title)}</h2>
+    ${res.summary ? `<p class="small">${esc(res.summary)}</p>` : ''}
+    ${res.days.length ? `<p class="muted small">${res.days.map((d) => WD[d]).join(', ')} · ${res.weeks} weeks</p>` : ''}
+    <ol class="plain ai-sessions">${res.sessions.map((ses, i) => `<li class="ai-ses stack-s">
+      <div class="sec-head"><b>${esc(ses.name)}</b>${many ? `<button class="btn" data-a="ai-start" data-i="${i}">Start</button>` : ''}</div>
+      ${ses.note ? `<p class="muted small">${esc(ses.note)}</p>` : ''}
+      <ul class="plain small">${ses.items.map((it) => `<li><span class="num">${it.sets}×</span> ${esc(refName(it.ref))}</li>`).join('')}</ul></li>`).join('')}</ol>
+    ${res.dropped ? `<p class="muted small">Left out ${res.dropped} ${res.dropped === 1 ? 'pick' : 'picks'} the app doesn’t know.</p>` : ''}
+    ${many
+      ? `<button class="btn btn--primary btn--block btn--big" data-a="ai-plan">Make it my plan</button><button class="btn btn--block" data-a="ai-save">Save as ${res.sessions.length} sessions</button>`
+      : `<button class="btn btn--primary btn--block btn--big" data-a="ai-start" data-i="0">Start it now</button><button class="btn btn--block" data-a="ai-save">Save as a session</button>`}
+    <button class="btn btn--quiet btn--block" data-a="ai-again">Make another version</button></section>`;
+}
+
+function viewAI() {
+  const a = (ui.ai ||= { desc: '', busy: false, err: '', result: null });
+  if (aiServer === null && !aiCfg.key) askServer();
+  const src = aiCfg.key ? 'Using your OpenAI key.' : aiServer ? 'Using this site’s AI. You can add your own OpenAI key in Settings.' : aiServer === false ? '' : 'Checking…';
+  return `${header('AI coach', { backBtn: true })}
+  <main class="wrap stack">
+    <form class="card stack-s" data-form="ai">
+      <label class="field"><span class="h-sec">Describe the workout you want</span>
+        <textarea class="in" name="desc" id="ai-desc" rows="4" maxlength="${MAX_DESC}" placeholder="Goal, time, days a week, injuries, what you like or hate…" ${a.busy ? 'disabled' : ''}>${esc(a.desc)}</textarea></label>
+      ${a.desc ? '' : `<div class="row">${AI_IDEAS.map((t, i) => `<button type="button" class="chip chip--btn" data-a="ai-idea" data-i="${i}">${esc(t)}</button>`).join('')}</div>`}
+      <p class="muted small">It picks only exercises in the app that your equipment allows (${esc(equipLabel(equip()))}). <button type="button" class="btn btn--quiet" data-a="go-equip">Change</button></p>
+      ${aiReady() || aiServer === null ? `<button class="btn btn--primary btn--block btn--big" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Building your workout…' : 'Build it'}</button><p class="muted small center">${esc(src)}</p>`
+        : `<p class="small">This site has no AI key. Add your own OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Add a key in Settings</button>`}
+      ${a.err ? `<p class="small danger" role="alert">${esc(a.err)}</p>` : ''}
+    </form>
+    ${a.result ? aiResult(a.result) : ''}
+  </main>`;
+}
+
+function aiSettings() {
+  if (aiServer === null) askServer();
+  return `<section class="card stack-s" id="ai-settings"><h2 class="h-sec">AI coach</h2>
+    <p class="muted small">Describe a workout and the AI builds it. ${aiServer ? 'This site has its own key, so this is optional.' : 'Add an OpenAI API key to use it.'} Your key stays on this device: it isn’t synced, backed up or sent to this site’s server, only to OpenAI.</p>
+    <label class="field"><span>OpenAI API key</span><input class="in" type="password" autocomplete="off" spellcheck="false" data-f="ai-key" id="ai-key" placeholder="${aiCfg.key ? '•••• saved' : 'sk-…'}" value=""></label>
+    <label class="field"><span>Model</span><input class="in" autocomplete="off" spellcheck="false" data-f="ai-model" id="ai-model" placeholder="${DEFAULT_MODEL}" value="${esc(aiCfg.model)}"><span class="muted small">Any OpenAI chat model that supports structured outputs.</span></label>
+    <div class="row">${aiCfg.key ? '<button class="btn btn--quiet danger" data-a="ai-forget">Remove my key</button>' : ''}<button class="btn" data-a="go-ai">Open AI coach</button></div></section>`;
+}
+
 // ---------- render ----------
 let lastPaint = Date.now();
 function render(scrollTop = false) {
@@ -1317,6 +1433,7 @@ function render(scrollTop = false) {
     : v.name === 'muscle' ? viewMuscle(v.id)
     : v.name === 'lib' ? viewLib(v.id)
     : v.name === 'equip' ? viewEquip()
+    : v.name === 'ai' ? viewAI()
     : v.name === 'plans' ? viewPlans()
     : v.name === 'plan-build' ? viewPlanBuild()
     : v.name === 'schedule' ? viewSchedule()
@@ -1442,6 +1559,13 @@ document.addEventListener('click', (ev) => {
       return toast('Saved. Rename it here if you like.');
     }
     case 'go-plans': return go({ name: 'plans' });
+    case 'go-ai': return go({ name: 'ai' });
+    case 'ai-idea': { ui.ai.desc = AI_IDEAS[Number(d.i)]; render(); return document.getElementById('ai-desc')?.focus(); }
+    case 'ai-again': return aiMake(ui.ai.desc);
+    case 'ai-start': return ui.ai?.result && aiStart(ui.ai.result, Number(d.i));
+    case 'ai-plan': return ui.ai?.result && aiPlan(ui.ai.result);
+    case 'ai-save': { if (!ui.ai?.result) return; const m = aiSaveSessions(ui.ai.result); tab('today'); return toast(`${m.length === 1 ? m[0].name : `${m.length} sessions`} saved. Start from Today, under Other workouts.`); }
+    case 'ai-forget': aiCfg.key = ''; saveAi(); render(); return toast('Key removed from this device.');
     case 'go-plan-build': ui.draft = null; return go({ name: 'plan-build' });
     case 'go-schedule': return go({ name: 'schedule' });
     case 'plan-choose': {
@@ -1588,6 +1712,8 @@ document.addEventListener('change', async (ev) => {
     }
     case 'r-name': { const r = S.routines.find((x) => x.id === d.id); r.name = t.value.trim() || 'Routine'; return save(); }
     case 'import': return importBackup(t.files[0]);
+    case 'ai-key': { const k = t.value.trim(); if (!k) return; aiCfg.key = k; saveAi(); render(); return toast('Key saved on this device.'); }
+    case 'ai-model': aiCfg.model = t.value.trim(); return saveAi();
   }
 });
 
@@ -1602,6 +1728,11 @@ document.addEventListener('submit', (ev) => {
     save(); render(); return toast('Weight logged for today.');
   }
   if (['auth', 'password', 'delete-acct'].includes(f.dataset.form)) return submitAccount(f);
+  if (f.dataset.form === 'ai') {
+    const desc = String(new FormData(f).get('desc') || '').trim();
+    if (desc.length < 3) return toast('Describe the workout you want.');
+    return aiMake(desc);
+  }
   if (f.dataset.form === 'new-session') {
     const r = { id: uid(), name: String(new FormData(f).get('name') || '').trim() || `Session ${S.routines.length + 1}`, items: [] };
     S.routines.push(r);
@@ -1655,7 +1786,8 @@ async function signOut() {
   if (acct.dirty) return toast('Couldn’t save your latest changes. Connect to the internet, then sign out.');
   await api('logout', { method: 'POST', body: {} }).catch(() => {});
   acct = { email: null, rev: 0, dirty: false, syncedAt: 0, welcomed: false, force: false }; saveAcct();
-  S = fresh(); save({ sync: false }); ui.prevHeat = null;
+  S = fresh(); save({ sync: false }); ui.prevHeat = null; ui.ai = null;
+  aiCfg = { key: '', model: '' }; saveAi(); // a shared device shouldn't keep the last person's key
   ui.stack = [{ tab: 'today' }, { name: 'welcome' }]; render(true);
 }
 

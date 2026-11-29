@@ -1,9 +1,10 @@
 # Hypertrophy
 
-A workout logger built to make progressive overload automatic. It's an installable web app (PWA) that works offline, with no build step and no dependencies.
+A workout logger built to make progressive overload automatic, with an AI coach that builds workouts from a sentence. It's an installable web app (PWA) that works offline, with no build step and no dependencies. Open source under the MIT license: use the hosted app or run your own copy.
 
 ## What it does
 
+- **AI coach.** Describe what you want ("3 days a week, full gym, bad left shoulder") and the AI builds a single workout or a weekly plan. It only picks exercises from the app's library that your equipment allows, so every pick has photos, muscles and automatic progression. Start it now, save it as sessions, or make it your plan. Uses your own OpenAI key (Settings → AI coach) if you add one; otherwise the server's key if the site has one.
 - **One button to start.** Today leads with what to train next (the plan's session or the next routine) and a big Start button. Other routines sit under "Other workouts".
 - **Focus mode.** One exercise and one set at a time: big weight and rep steppers, optional "reps left in the tank", then Log set. The rest timer starts and the next exercise comes up when one is done. "List" in the header switches to every set at once (and back); Settings turns it off.
 - **Progressive overload.** Each exercise shows what you did last time and a goal for today. This uses double progression: add a rep to each set until every set reaches the top of the rep range, then add weight (the jump size is set per exercise). Reps in reserve tune it: 3+ left adds 2 reps, 4+ left at the top doubles the weight jump, 0 left holds last time's target.
@@ -39,6 +40,27 @@ Everything is stored in `localStorage` on the device (key `hypertrophy.v1`). Sig
 
 `worker.js` handles `/api/*` (sign up, sign in, sign out, data, change password, delete account) and serves everything else as static files. Passwords are hashed with PBKDF2-SHA256 (100,000 iterations). Sessions use an HttpOnly cookie, and only a hash of the token is stored. Sign-in locks for 15 minutes after 10 wrong passwords. The tables are created on first use. The D1 database (`hypertrophy-accounts`) has no id in `wrangler.jsonc`, so wrangler creates it on the first deploy. There is no password reset by email yet.
 
+### AI coach
+
+`ai.js` builds the request (OpenAI Chat Completions with a strict JSON schema) and checks the reply; app.js and worker.js share it.
+
+- **Your own key:** Settings → AI coach. It's kept in this browser only (`localStorage` key `hypertrophy.ai`), never synced, exported or sent to the app's server; the browser calls OpenAI directly. Signing out removes it.
+- **The server's key:** set a Worker secret and every visitor without a key of their own can use the AI coach, capped per visitor per day (counted by a hash of their IP in D1):
+
+```bash
+npx wrangler secret put OPENAI_API_KEY
+```
+
+Optional variables: `OPENAI_MODEL` (default `gpt-4.1-mini`, any chat model with structured outputs) and `AI_DAILY_LIMIT` (default 20 per visitor a day). Without a server key, the AI coach asks visitors to add their own.
+
+## Run your own copy
+
+1. Fork or clone this repo.
+2. `npx wrangler deploy` (needs a free Cloudflare account; the D1 database is created on the first deploy).
+3. Optional: `npx wrangler secret put OPENAI_API_KEY` to give everyone the AI coach.
+
+Any static host works for the app alone (no accounts or server AI); the AI coach then works with each user's own key.
+
 ## Run locally
 
 ```bash
@@ -57,7 +79,8 @@ npx wrangler dev   # app + accounts API with a local database, on http://localho
 | `data.js` | Starter exercises and routines |
 | `plan.js` | Ready-made plans, custom splits, rotation and schedule, recovery-aware choice, intensity, bonus sets |
 | `sync.js` | Account sync: merge and API calls |
-| `worker.js` | Cloudflare Worker: accounts API on D1 |
+| `ai.js` | AI coach: candidate exercises, OpenAI request and schema, reply checking |
+| `worker.js` | Cloudflare Worker: accounts API on D1, and the AI coach with the server's key |
 | `body.js` | Muscle regions, recovery heat, equipment, no-equipment extras |
 | `bodymap.js` | Body outlines for the map |
 | `library.json` | 750 exercises, built by `tools/build-library.py` |
@@ -68,3 +91,7 @@ npx wrangler dev   # app + accounts API with a local database, on http://localho
 
 - Exercise library and photos: [free-exercise-db](https://github.com/yuhonas/free-exercise-db), public domain. Photos load from jsDelivr at a pinned commit and are cached once viewed. Rebuild `library.json` with `python3 tools/build-library.py exercises.json > library.json`.
 - Body outlines: [react-body-highlighter](https://github.com/GV79/react-body-highlighter), MIT License (`licenses/react-body-highlighter.txt`).
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party parts keep their own licenses (see Credits; Legible's is in `vendor/legible/`).
