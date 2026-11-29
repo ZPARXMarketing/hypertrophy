@@ -486,3 +486,18 @@ body.is-welcome #app { padding-bottom: 32px; }
 .steps-build { margin: 0; padding-left: 1.4em; display: grid; gap: 4px; }
 .checklist { list-style: none; margin: 0; padding: 0; display: grid; }
 .checklist li + li { border-top: 1px solid var(--line); }
+
+/* AI coach */
+.ai-cta { border-color: var(--accent); }
+.chip--btn { cursor: pointer; white-space: normal; background: var(--surface); border-radius: var(--radius-md); min-height: 44px; padding: 8px 12px; text-align: left; font: inherit; font-size: 0.875em; user-select: none; -webkit-user-select: none; }
+.ai-result { border-color: var(--accent); }
+.ai-sessions { gap: 16px; }
+.ai-ses + .ai-ses { border-top: 1px solid var(--line); padding-top: 12px; }
+
+/* How-to on the workout card */
+.how { display: grid; gap: 8px; }
+.flip--sm { max-width: 220px; margin-inline: auto; }
+.how__steps summary { cursor: pointer; font-weight: 650; min-height: 44px; display: flex; align-items: center; user-select: none; -webkit-user-select: none; }
+.how__steps .steps { padding-top: 4px; }
+.how__steps summary::after { content: "›"; margin-left: 8px; color: var(--accent); font-size: 1.3em; transition: transform .2s; }
+.how__steps[open] summary::after { transform: rotate(90deg); }
