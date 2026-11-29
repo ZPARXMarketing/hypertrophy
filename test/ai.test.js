@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { candidates, request, parse, replyText, checkBody, SCHEMA, MAX_CANDIDATES } from '../ai.js';
+import { candidates, request, parse, replyText, checkBody, SCHEMA, MAX_CANDIDATES, PROVIDERS } from '../ai.js';
 
 const LIB = JSON.parse(readFileSync(new URL('../library.json', import.meta.url)));
 
@@ -14,13 +14,26 @@ test('candidates only include exercises the equipment allows, plus cardio', () =
   assert.ok(candidates(LIB, LIB.map((x) => x.e)).length <= MAX_CANDIDATES);
 });
 
-test('request uses strict structured output and lists every candidate', () => {
-  const list = [['Pushups', 'Pushups', 'chest']];
-  const body = request({ description: 'push day', equipName: 'Bodyweight', unit: 'lb', intensity: 'hard' }, list, 'm1');
-  assert.equal(body.model, 'm1');
-  assert.equal(body.response_format.json_schema.strict, true);
+const IN = { description: 'push day', equipName: 'Bodyweight', unit: 'lb', intensity: 'hard' };
+const LIST = [['Pushups', 'Pushups', 'chest']];
+
+test('DeepSeek is the default: JSON mode with the shape spelled out in the prompt', () => {
+  const body = request(IN, LIST);
+  assert.equal(body.model, 'deepseek-chat');
+  assert.deepEqual(body.response_format, { type: 'json_object' });
+  assert.match(body.messages[0].content, /JSON/);
+  const shape = JSON.parse(body.messages[0].content.split('\n').at(-1));
+  assert.deepEqual(Object.keys(shape).sort(), Object.keys(SCHEMA.properties).sort());
   assert.match(body.messages[1].content, /Pushups \| Pushups \| chest/);
   assert.match(body.messages[1].content, /1 rep short/);
+});
+
+test('OpenAI uses strict structured output; a model can be named', () => {
+  const body = request(IN, LIST, { provider: 'openai', model: 'm1' });
+  assert.equal(body.model, 'm1');
+  assert.equal(body.response_format.json_schema.strict, true);
+  assert.equal(request(IN, LIST, { provider: 'openai' }).model, PROVIDERS.openai.model);
+  assert.equal(request(IN, LIST, { provider: 'nope' }).model, PROVIDERS.deepseek.model);
 });
 
 test('every object in the schema is strict (all fields required, none extra)', () => {

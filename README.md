@@ -4,7 +4,7 @@ A workout logger built to make progressive overload automatic, with an AI coach 
 
 ## What it does
 
-- **AI coach.** Describe what you want ("3 days a week, full gym, bad left shoulder") and the AI builds a single workout or a weekly plan. It only picks exercises from the app's library that your equipment allows, so every pick has photos, muscles and automatic progression. Start it now, save it as sessions, or make it your plan. Uses your own OpenAI key (Settings → AI coach) if you add one; otherwise the server's key if the site has one.
+- **AI coach.** Describe what you want ("3 days a week, full gym, bad left shoulder") and the AI builds a single workout or a weekly plan. It only picks exercises from the app's library that your equipment allows, so every pick has photos, muscles and automatic progression. Start it now, save it as sessions, or make it your plan. Runs on DeepSeek by default (OpenAI is the other choice). Uses your own key (Settings → AI coach) if you add one; otherwise the server's key if the site has one.
 - **One button to start.** Today leads with what to train next (the plan's session or the next routine) and a big Start button. Other routines sit under "Other workouts".
 - **How to do it, as you lift.** Each exercise in a workout shows its start and finish photos, alternating to show the movement, with its steps one tap away. Settings can turn it off.
 - **Focus mode.** One exercise and one set at a time: big weight and rep steppers, optional "reps left in the tank", then Log set. The rest timer starts and the next exercise comes up when one is done. "List" in the header switches to every set at once (and back); Settings turns it off.
@@ -43,22 +43,22 @@ Everything is stored in `localStorage` on the device (key `hypertrophy.v1`). Sig
 
 ### AI coach
 
-`ai.js` builds the request (OpenAI Chat Completions with a strict JSON schema) and checks the reply; app.js and worker.js share it.
+`ai.js` builds the request and checks the reply; app.js and worker.js share it. Providers: **DeepSeek** (default, `deepseek-chat`, JSON mode with the shape in the prompt) and **OpenAI** (`gpt-4.1-mini`, strict JSON schema). Both use the Chat Completions format, and both accept calls straight from the browser.
 
-- **Your own key:** Settings → AI coach. It's kept in this browser only (`localStorage` key `hypertrophy.ai`), never synced, exported or sent to the app's server; the browser calls OpenAI directly. Signing out removes it.
+- **Your own key:** Settings → AI coach. It's kept in this browser only (`localStorage` key `hypertrophy.ai`), never synced, exported or sent to the app's server; the browser calls the provider directly. Signing out removes it.
 - **The server's key:** set a Worker secret and every visitor without a key of their own can use the AI coach, capped per visitor per day (counted by a hash of their IP in D1):
 
 ```bash
-npx wrangler secret put OPENAI_API_KEY
+npx wrangler secret put DEEPSEEK_API_KEY
 ```
 
-Optional variables: `OPENAI_MODEL` (default `gpt-4.1-mini`, any chat model with structured outputs) and `AI_DAILY_LIMIT` (default 20 per visitor a day). Without a server key, the AI coach asks visitors to add their own.
+Or `OPENAI_API_KEY` for OpenAI. With both set, DeepSeek is used unless `AI_PROVIDER` is `openai`. Optional variables: `AI_MODEL` (the provider's model, defaults above) and `AI_DAILY_LIMIT` (default 20 per visitor a day). Without a server key, the AI coach asks visitors to add their own.
 
 ## Run your own copy
 
 1. Fork or clone this repo.
 2. `npx wrangler deploy` (needs a free Cloudflare account; the D1 database is created on the first deploy).
-3. Optional: `npx wrangler secret put OPENAI_API_KEY` to give everyone the AI coach.
+3. Optional: `npx wrangler secret put DEEPSEEK_API_KEY` to give everyone the AI coach.
 
 Any static host works for the app alone (no accounts or server AI); the AI coach then works with each user's own key.
 
@@ -80,7 +80,7 @@ npx wrangler dev   # app + accounts API with a local database, on http://localho
 | `data.js` | Starter exercises and routines |
 | `plan.js` | Ready-made plans, custom splits, rotation and schedule, recovery-aware choice, intensity, bonus sets |
 | `sync.js` | Account sync: merge and API calls |
-| `ai.js` | AI coach: candidate exercises, OpenAI request and schema, reply checking |
+| `ai.js` | AI coach: providers (DeepSeek, OpenAI), candidate exercises, request and schema, reply checking |
 | `worker.js` | Cloudflare Worker: accounts API on D1, and the AI coach with the server's key |
 | `body.js` | Muscle regions, recovery heat, equipment, no-equipment extras |
 | `bodymap.js` | Body outlines for the map |
