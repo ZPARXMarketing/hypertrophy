@@ -10,7 +10,7 @@ import {
 import { FIGURE } from './bodymap.js';
 import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, rotation, freshest, bonusSets } from './plan.js';
 import { merge, tombstone, api } from './sync.js';
-import { OPENAI_URL, DEFAULT_MODEL, MAX_DESC, candidates, request as aiRequest, replyText, parse as aiParse } from './ai.js';
+import { PROVIDERS, DEFAULT_PROVIDER, providerOf, MAX_DESC, candidates, request as aiRequest, replyText, parse as aiParse } from './ai.js';
 
 // ---------- state ----------
 const KEY = 'hypertrophy.v1';
@@ -1329,10 +1329,18 @@ function viewExEdit(id, target) {
 
 // ---------- AI coach ----------
 // Describe a workout in words; the AI picks from exercises the app knows and your equipment allows.
-// Your own OpenAI key (Settings) goes from this device straight to OpenAI and is never synced or
-// exported. Without one, the server's key is used if the site has one (/api/ai/workout).
+// Your own key (Settings: DeepSeek by default, or OpenAI) goes from this device straight to that
+// provider and is never synced or exported. Without one, the server's key is used if the site has one.
 const AIKEY = 'hypertrophy.ai';
-let aiCfg = (() => { try { return { key: '', model: '', ...JSON.parse(localStorage.getItem(AIKEY) || '{}') }; } catch { return { key: '', model: '' }; } })();
+const AI_BLANK = { provider: DEFAULT_PROVIDER, key: '', model: '' };
+let aiCfg = (() => {
+  try {
+    const c = JSON.parse(localStorage.getItem(AIKEY) || '{}');
+    // Saved before there was a choice: that key was an OpenAI key.
+    return { ...AI_BLANK, ...(c.key && !c.provider ? { provider: 'openai' } : {}), ...c };
+  } catch { return { ...AI_BLANK }; }
+})();
+const aiP = () => providerOf(aiCfg.provider);
 const saveAi = () => { try { localStorage.setItem(AIKEY, JSON.stringify(aiCfg)); } catch { /* storage blocked */ } };
 let aiServer = null; // null: not asked yet; true/false: whether this site has a key
 const askServer = () => api('ai').then((r) => { aiServer = !!r.data?.server; render(); }).catch(() => { aiServer = false; render(); });
@@ -1356,9 +1364,9 @@ async function aiMake(desc) {
     const input = { description: desc, equipName: eq.map((e) => EQUIP_NAME[e]).filter(Boolean).join(', '), unit: unit(), intensity: S.settings.intensity };
     let data;
     if (aiCfg.key) {
-      const res = await fetch(OPENAI_URL, { method: 'POST', headers: { Authorization: `Bearer ${aiCfg.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(aiRequest(input, list, aiCfg.model || DEFAULT_MODEL)) });
+      const res = await fetch(aiP().url, { method: 'POST', headers: { Authorization: `Bearer ${aiCfg.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(aiRequest(input, list, aiCfg)) });
       data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(res.status === 401 ? 'OpenAI didn’t accept your key. Check it in Settings → AI coach.' : `OpenAI said: ${data?.error?.message || `error ${res.status}`}`);
+      if (!res.ok) throw new Error(res.status === 401 ? `${aiP().name} didn’t accept your key. Check it in Settings → AI coach.` : res.status === 402 ? `Your ${aiP().name} account is out of credit.` : `${aiP().name} said: ${data?.error?.message || `error ${res.status}`}`);
     } else {
       const r = await api('ai/workout', { method: 'POST', body: { ...input, candidates: list } });
       if (!r.ok) throw new Error(r.data?.error || 'Couldn’t reach the AI. Try again.');
@@ -1413,7 +1421,7 @@ function aiResult(res) {
 function viewAI() {
   const a = (ui.ai ||= { desc: '', busy: false, err: '', result: null });
   if (aiServer === null && !aiCfg.key) askServer();
-  const src = aiCfg.key ? 'Using your OpenAI key.' : aiServer ? 'Using this site’s AI. You can add your own OpenAI key in Settings.' : aiServer === false ? '' : 'Checking…';
+  const src = aiCfg.key ? `Using your ${aiP().name} key.` : aiServer ? 'Using this site’s AI. You can add your own key in Settings.' : aiServer === false ? '' : 'Checking…';
   return `${header('AI coach', { backBtn: true })}
   <main class="wrap stack">
     <form class="card stack-s" data-form="ai">
@@ -1422,7 +1430,7 @@ function viewAI() {
       ${a.desc ? '' : `<div class="row">${AI_IDEAS.map((t, i) => `<button type="button" class="chip chip--btn" data-a="ai-idea" data-i="${i}">${esc(t)}</button>`).join('')}</div>`}
       <p class="muted small">It picks only exercises in the app that your equipment allows (${esc(equipLabel(equip()))}). <button type="button" class="btn btn--quiet" data-a="go-equip">Change</button></p>
       ${aiReady() || aiServer === null ? `<button class="btn btn--primary btn--block btn--big" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Building your workout…' : 'Build it'}</button><p class="muted small center">${esc(src)}</p>`
-        : `<p class="small">This site has no AI key. Add your own OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Add a key in Settings</button>`}
+        : `<p class="small">This site has no AI key. Add your own DeepSeek or OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Add a key in Settings</button>`}
       ${a.err ? `<p class="small danger" role="alert">${esc(a.err)}</p>` : ''}
     </form>
     ${a.result ? aiResult(a.result) : ''}
@@ -1431,10 +1439,13 @@ function viewAI() {
 
 function aiSettings() {
   if (aiServer === null) askServer();
+  const p = aiP();
   return `<section class="card stack-s" id="ai-settings"><h2 class="h-sec">AI coach</h2>
-    <p class="muted small">Describe a workout and the AI builds it. ${aiServer ? 'This site has its own key, so this is optional.' : 'Add an OpenAI API key to use it.'} Your key stays on this device: it isn’t synced, backed up or sent to this site’s server, only to OpenAI.</p>
-    <label class="field"><span>OpenAI API key</span><input class="in" type="password" autocomplete="off" spellcheck="false" data-f="ai-key" id="ai-key" placeholder="${aiCfg.key ? '•••• saved' : 'sk-…'}" value=""></label>
-    <label class="field"><span>Model</span><input class="in" autocomplete="off" spellcheck="false" data-f="ai-model" id="ai-model" placeholder="${DEFAULT_MODEL}" value="${esc(aiCfg.model)}"><span class="muted small">Any OpenAI chat model that supports structured outputs.</span></label>
+    <p class="muted small">Describe a workout and the AI builds it. ${aiServer ? 'This site has its own key, so this is optional.' : 'Add an API key to use it.'} Your key stays on this device: it isn’t synced, backed up or sent to this site’s server, only to ${esc(p.name)}.</p>
+    <div class="field"><span>Provider</span><div class="seg" role="group" aria-label="AI provider">${Object.entries(PROVIDERS).map(([id, x]) => `<button class="seg__b ${aiCfg.provider === id ? 'is-on' : ''}" aria-pressed="${aiCfg.provider === id}" data-a="ai-provider" data-v="${id}">${esc(x.name)}${id === DEFAULT_PROVIDER ? ' (default)' : ''}</button>`).join('')}</div>
+      <span class="muted small">Get a key at ${esc(p.keys)}. Switching provider removes the saved key.</span></div>
+    <label class="field"><span>${esc(p.name)} API key</span><input class="in" type="password" autocomplete="off" spellcheck="false" data-f="ai-key" id="ai-key" placeholder="${aiCfg.key ? '•••• saved' : 'sk-…'}" value=""></label>
+    <label class="field"><span>Model</span><input class="in" autocomplete="off" spellcheck="false" data-f="ai-model" id="ai-model" placeholder="${esc(p.model)}" value="${esc(aiCfg.model)}"><span class="muted small">Leave blank for ${esc(p.model)}.</span></label>
     <div class="row">${aiCfg.key ? '<button class="btn btn--quiet danger" data-a="ai-forget">Remove my key</button>' : ''}<button class="btn" data-a="go-ai">Open AI coach</button></div></section>`;
 }
 
@@ -1584,6 +1595,7 @@ document.addEventListener('click', (ev) => {
     case 'ai-start': return ui.ai?.result && aiStart(ui.ai.result, Number(d.i));
     case 'ai-plan': return ui.ai?.result && aiPlan(ui.ai.result);
     case 'ai-save': { if (!ui.ai?.result) return; const m = aiSaveSessions(ui.ai.result); tab('today'); return toast(`${m.length === 1 ? m[0].name : `${m.length} sessions`} saved. Start from Today, under Other workouts.`); }
+    case 'ai-provider': if (aiCfg.provider !== d.v) { aiCfg = { ...AI_BLANK, provider: d.v }; saveAi(); } return render();
     case 'ai-forget': aiCfg.key = ''; saveAi(); render(); return toast('Key removed from this device.');
     case 'go-plan-build': ui.draft = null; return go({ name: 'plan-build' });
     case 'go-schedule': return go({ name: 'schedule' });
@@ -1811,7 +1823,7 @@ async function signOut() {
   await api('logout', { method: 'POST', body: {} }).catch(() => {});
   acct = { email: null, rev: 0, dirty: false, syncedAt: 0, welcomed: false, force: false }; saveAcct();
   S = fresh(); save({ sync: false }); ui.prevHeat = null; ui.ai = null;
-  aiCfg = { key: '', model: '' }; saveAi(); // a shared device shouldn't keep the last person's key
+  aiCfg = { ...AI_BLANK }; saveAi(); // a shared device shouldn't keep the last person's key
   ui.stack = [{ tab: 'today' }, { name: 'welcome' }]; render(true);
 }
 

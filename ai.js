@@ -1,11 +1,17 @@
 // AI workout maker. Pure: no DOM, no storage, no network. Shared by app.js (the user's own key,
-// straight to OpenAI) and worker.js (the server's key). Tested in test/ai.test.js.
+// straight to the provider) and worker.js (the server's key). Tested in test/ai.test.js.
+// DeepSeek is the default; OpenAI is the other choice. Both speak the Chat Completions format.
 //
 // The model only picks from exercises the app knows (the library filtered by the user's equipment),
 // so every exercise it returns has photos, muscles and progression already. Anything else is dropped.
 
-export const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
-export const DEFAULT_MODEL = 'gpt-4.1-mini';
+// json: 'schema' = strict JSON-schema output (OpenAI); 'object' = JSON mode, shape given in the prompt (DeepSeek).
+export const PROVIDERS = {
+  deepseek: { name: 'DeepSeek', url: 'https://api.deepseek.com/chat/completions', model: 'deepseek-chat', json: 'object', keys: 'platform.deepseek.com' },
+  openai: { name: 'OpenAI', url: 'https://api.openai.com/v1/chat/completions', model: 'gpt-4.1-mini', json: 'schema', keys: 'platform.openai.com' },
+};
+export const DEFAULT_PROVIDER = 'deepseek';
+export const providerOf = (id) => PROVIDERS[id] || PROVIDERS[DEFAULT_PROVIDER];
 export const MAX_DESC = 1000;        // characters the user can type
 export const MAX_CANDIDATES = 600;   // exercises sent to the model
 export const MAX_SESSIONS = 7;
@@ -72,15 +78,26 @@ export function prompt({ description, equipName, unit, intensity }, list) {
   return { system, user };
 }
 
-// The Chat Completions body, with structured output so the reply is always parseable JSON.
-export function request(input, list, model = DEFAULT_MODEL) {
+// The shape, spelled out for a provider without schema output (JSON mode wants the word "json" and an example).
+export const EXAMPLE = {
+  title: 'Home upper / lower', summary: 'Why it is built this way, in one or two sentences.', days: [1, 3, 5], weeks: 8,
+  sessions: [{ name: 'Upper A', note: 'One short cue.', items: [{ id: 'exact id from the list', sets: 3 }] }],
+};
+
+// The Chat Completions body for a provider, set up so the reply is always parseable JSON.
+export function request(input, list, { provider = DEFAULT_PROVIDER, model = '' } = {}) {
+  const p = providerOf(provider);
   const { system, user } = prompt(input, list);
-  return {
-    model: clean(model, 80) || DEFAULT_MODEL,
-    messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    response_format: { type: 'json_schema', json_schema: { name: 'workout', strict: true, schema: SCHEMA } },
-    max_completion_tokens: 3000,
-  };
+  const body = { model: clean(model, 80) || p.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };
+  if (p.json === 'schema') {
+    body.response_format = { type: 'json_schema', json_schema: { name: 'workout', strict: true, schema: SCHEMA } };
+    body.max_completion_tokens = 3000;
+  } else {
+    body.messages[0].content += `\nReply with one JSON object only, exactly this shape (days: 0=Sun..6=Sat, empty with weeks 0 for a one-off workout):\n${JSON.stringify(EXAMPLE)}`;
+    body.response_format = { type: 'json_object' };
+    body.max_tokens = 3000;
+  }
+  return body;
 }
 
 // Pull the model's text out of a Chat Completions response, or say why there isn't any.
