@@ -23,7 +23,7 @@ const fresh = () => ({
   active: null,
   plan: null,
   deleted: {},
-  settings: { unit: 'lb', rest: 120, target: 10, rir: true, focus: true, restAlert: false, intensity: 'moderate', equip: null, recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
+  settings: { unit: 'lb', rest: 120, target: 10, rir: true, focus: true, restAlert: false, howTo: true, intensity: 'moderate', equip: null, recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
 });
 
 function load() {
@@ -256,7 +256,7 @@ function startWorkout(routineId) {
     id: uid(), name: r?.name || 'Workout', routineId: r?.id || null, date: now, note: '', rest: null,
     entries: (r?.items || []).filter((i) => map[i.exId]).map((i) => newEntry(map[i.exId], i.sets, now)),
   };
-  ui.focusE = null; save(); keepAwake(true); tab('today');
+  ui.focusE = null; save(); keepAwake(true); if (!LIB) loadLib(); tab('today');
 }
 
 function finishWorkout(force) {
@@ -518,6 +518,24 @@ function viewMuscle(id) {
   </main>`;
 }
 
+// Start and finish photos that alternate to show the movement. Tap to pause.
+const flip = (x, cls = '') => `<button class="flip ${cls}" data-a="flip" aria-label="Pause or play the movement"><img crossorigin="anonymous" src="${img(x.id, 0)}" alt="${esc(x.n)}: start position"><img class="flip__b" crossorigin="anonymous" src="${img(x.id, 1)}" alt="${esc(x.n)}: end position">
+      <span class="flip__lbl" aria-hidden="true"><span>Start</span><span>Finish</span></span></button>`;
+
+// During a workout: the exercise's photos and steps, right on the card. The steps stay folded (so
+// Log set stays on screen) until you open them, and stay open for that exercise once you do.
+function howTo(ex) {
+  if (!S.settings.howTo || ex.kind === 'cardio') return '';
+  const id = libIdOf(ex);
+  if (!id) return '';
+  if (!LIB) { loadLib(); return ''; }
+  const x = LIB_BY[id];
+  if (!x) return '';
+  const open = !!ui.howOpen?.[ex.id];
+  return `<div class="how">${x.img ? flip(x, 'flip--sm') : ''}
+    ${x.how?.length ? `<details class="how__steps" data-how="${esc(ex.id)}" ${open ? 'open' : ''}><summary>How to do it · ${x.how.length} ${x.how.length === 1 ? 'step' : 'steps'}</summary><ol class="steps">${x.how.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></details>` : ''}</div>`;
+}
+
 function viewLib(id) {
   if (!LIB) { loadLib(); return `${header('Exercise', { backBtn: true })}<main class="wrap"><p class="muted">Loading…</p></main>`; }
   const x = LIB_BY[id];
@@ -527,8 +545,7 @@ function viewLib(id) {
   return `${header(esc(x.n), { backBtn: true })}
   <main class="wrap stack">
     ${buildBar()}
-    ${x.img ? `<button class="flip" data-a="flip" aria-label="Pause or play the movement"><img crossorigin="anonymous" src="${img(x.id, 0)}" alt="${esc(x.n)}: start position"><img class="flip__b" crossorigin="anonymous" src="${img(x.id, 1)}" alt="${esc(x.n)}: end position">
-      <span class="flip__lbl" aria-hidden="true"><span>Start</span><span>Finish</span></span></button>`
+    ${x.img ? flip(x)
       : `<div class="card noimg"><p class="muted small">No photos for this one. Follow the steps below.</p></div>`}
     <div class="row"><span class="chip">${esc(EQUIP_NAME[x.e])}</span><span class="chip">${LEVEL[x.l]}</span><span class="chip">${esc(x.c[0].toUpperCase() + x.c.slice(1))}</span></div>
     <section class="stage stage--hits"><h2 class="h-sec">What it works</h2>${figs({ hits }, 'figs--mini')}
@@ -1009,7 +1026,7 @@ function exerciseCard(session, entry, live, idx, count) {
   return `<article class="card ex" id="e-${eid}">
     <div class="ex__head"><div><h3 class="h-card">${esc(ex.name)}</h3><p class="muted small">${ex.repMin}–${ex.repMax} reps</p>${hitLine(ex)}</div>${menu}</div>
     ${prev ? `<p class="ex__last"><span class="tag">Last</span> ${esc(fmtDate(prevSession.date))} · ${esc(setsLine(ex, prev))}</p>` : ''}
-    ${live ? `<p class="ex__next"><span class="tag tag--accent">Goal</span> ${sg.w != null ? `<b class="num">${esc(ex.bw ? (sg.w > 0 ? `BW+${num(sg.w)}` : 'BW') : num(sg.w))} × ${sg.reps.join('/')}</b> · ` : ''}${esc(goalText(ex, sg))}</p>${barLine(ex, (entry.sets.find((x) => !x.done) || entry.sets[0])?.w)}` : ''}
+    ${live ? `<p class="ex__next"><span class="tag tag--accent">Goal</span> ${sg.w != null ? `<b class="num">${esc(ex.bw ? (sg.w > 0 ? `BW+${num(sg.w)}` : 'BW') : num(sg.w))} × ${sg.reps.join('/')}</b> · ` : ''}${esc(goalText(ex, sg))}</p>${barLine(ex, (entry.sets.find((x) => !x.done) || entry.sets[0])?.w)}${howTo(ex)}` : ''}
     <table class="sets"><thead><tr><th>Set</th><th>${ex.bw ? `+${unit()}` : unit()}</th><th>Reps</th>${showRir ? '<th><abbr title="Reps in reserve">RIR</abbr></th>' : ''}<th><span class="sr">Done</span></th></tr></thead><tbody>${rows}</tbody></table>
     <div class="row"><button class="btn btn--quiet" data-a="set-add" data-s="${sid}" data-e="${eid}">Add set</button>${entry.sets.length > 1 ? `<button class="btn btn--quiet" data-a="set-remove" data-s="${sid}" data-e="${eid}">Remove last set</button>` : ''}
     ${!live ? `<span class="push">${chip(compare(entry, prev))}</span>` : ''}</div>
@@ -1057,6 +1074,7 @@ function focusCard(session) {
     <div class="ex__head"><div><span class="small-caps">Exercise ${idx + 1} of ${list.length}${s ? ` · Set ${i + 1} of ${e.sets.length}` : ''}</span><h2 class="hero-card__t">${esc(ex.name)}</h2>${hitLine(ex)}</div>${entryMenu(session, e, ex, at, all)}</div>
     ${prev ? `<p class="ex__last"><span class="tag">Last</span> ${esc(fmtDate(prevSession.date))} · ${esc(setsLine(ex, prev))}</p>` : ''}
     <p class="ex__next"><span class="tag tag--accent">Goal</span> ${goalSets(ex, sg)}${esc(goalText(ex, sg))}</p>
+    ${howTo(ex)}
     ${s ? `<div class="fx">${stepper('w', `Weight (${u})`, s.w, 'decimal')}${stepper('r', 'Reps', s.r, 'numeric')}</div>
       ${S.settings.rir ? `<div class="fx__rir"><span class="fx__l">Reps left in the tank <span class="muted">(optional)</span></span><div class="seg seg--wrap" role="group" aria-label="Reps left">${[0, 1, 2, 3, 4].map((v) => `<button class="seg__b ${s.rir === v ? 'is-on' : ''}" aria-pressed="${s.rir === v}" data-a="fx-rir" data-v="${v}" data-s="${sid}" data-e="${eid}" data-i="${i}">${v === 4 ? '4+' : v}</button>`).join('')}</div></div>` : ''}
       ${barLine(ex, s.w, { warm: i === 0 })}
@@ -1231,6 +1249,7 @@ function viewSettings() {
       <label class="toggle"><input type="checkbox" data-f="set-rir" ${st.rir ? 'checked' : ''} id="set-rir"><span>Log reps left in the tank (RIR) on each set</span></label>
       <span class="muted small">Goals use it: easy sets move you up faster, all-out sets hold.</span>
       <label class="toggle"><input type="checkbox" data-f="set-focus" ${st.focus ? 'checked' : ''} id="set-focus"><span>Focus mode: one exercise and one set at a time</span></label>
+      <label class="toggle"><input type="checkbox" data-f="set-howto" ${st.howTo ? 'checked' : ''} id="set-howto"><span>Show photos and steps for each exercise during a workout</span></label>
       <label class="toggle"><input type="checkbox" data-f="set-restalert" ${st.restAlert ? 'checked' : ''} id="set-restalert"><span>Notify me when rest is over and the app is in the background</span></label>
       <span class="muted small">Works on Android and computers. A locked iPhone pauses web apps, so there it alerts when you come back.</span>
     </section>
@@ -1659,6 +1678,10 @@ document.addEventListener('click', (ev) => {
   }
 });
 
+document.addEventListener('toggle', (ev) => {
+  const id = ev.target.dataset?.how;
+  if (id != null) (ui.howOpen ||= {})[id] = ev.target.open;
+}, true);
 document.addEventListener('focusin', (ev) => { if (ev.target.matches('input.in.num')) setTimeout(() => ev.target.select?.(), 0); });
 
 document.addEventListener('input', (ev) => {
@@ -1693,6 +1716,7 @@ document.addEventListener('change', async (ev) => {
     case 'set-target': S.settings.target = Math.max(1, Math.round(toNum(t.value) ?? 10)); return save();
     case 'set-rir': S.settings.rir = t.checked; return save();
     case 'set-focus': S.settings.focus = t.checked; return save();
+    case 'set-howto': S.settings.howTo = t.checked; return save();
     case 'set-restalert': {
       if (!t.checked) { S.settings.restAlert = false; return save(); }
       if (typeof Notification === 'undefined') { t.checked = false; return toast('This browser can’t show notifications. On iPhone, add the app to your Home Screen first.'); }
@@ -1854,6 +1878,6 @@ if (S.active) keepAwake(true);
 if (!acct.welcomed) ui.stack = [{ tab: 'today' }, { name: 'welcome' }];
 render(true);
 if (acct.email) { if (acct.dirty) syncNow(); else pull(); }
-if (S.plan) loadLib();
+if (S.plan || S.active) loadLib();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); else if (acct.dirty) syncNow(); });
 syncThemeColor();
