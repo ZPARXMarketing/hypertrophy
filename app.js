@@ -1329,7 +1329,7 @@ function viewExEdit(id, target) {
 
 // ---------- AI coach ----------
 // Describe a workout in words; the AI picks from exercises the app knows and your equipment allows.
-// Your own key (Settings: DeepSeek by default, or OpenAI) goes from this device straight to that
+// Your own key (Settings: OpenRouter, running DeepSeek, by default; or DeepSeek or OpenAI) goes from this device straight to that
 // provider and is never synced or exported. Without one, the server's key is used if the site has one.
 const AIKEY = 'hypertrophy.ai';
 const AI_BLANK = { provider: DEFAULT_PROVIDER, key: '', model: '' };
@@ -1430,7 +1430,7 @@ function viewAI() {
       ${a.desc ? '' : `<div class="row">${AI_IDEAS.map((t, i) => `<button type="button" class="chip chip--btn" data-a="ai-idea" data-i="${i}">${esc(t)}</button>`).join('')}</div>`}
       <p class="muted small">It picks only exercises in the app that your equipment allows (${esc(equipLabel(equip()))}). <button type="button" class="btn btn--quiet" data-a="go-equip">Change</button></p>
       ${aiReady() || aiServer === null ? `<button class="btn btn--primary btn--block btn--big" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Building your workout…' : 'Build it'}</button><p class="muted small center">${esc(src)}</p>`
-        : `<p class="small">This site has no AI key. Add your own DeepSeek or OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Add a key in Settings</button>`}
+        : `<p class="small">This site has no AI key. Add your own OpenRouter, DeepSeek or OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Add a key in Settings</button>`}
       ${a.err ? `<p class="small danger" role="alert">${esc(a.err)}</p>` : ''}
     </form>
     ${a.result ? aiResult(a.result) : ''}
@@ -1442,10 +1442,10 @@ function aiSettings() {
   const p = aiP();
   return `<section class="card stack-s" id="ai-settings"><h2 class="h-sec">AI coach</h2>
     <p class="muted small">Describe a workout and the AI builds it. ${aiServer ? 'This site has its own key, so this is optional.' : 'Add an API key to use it.'} Your key stays on this device: it isn’t synced, backed up or sent to this site’s server, only to ${esc(p.name)}.</p>
-    <div class="field"><span>Provider</span><div class="seg" role="group" aria-label="AI provider">${Object.entries(PROVIDERS).map(([id, x]) => `<button class="seg__b ${aiCfg.provider === id ? 'is-on' : ''}" aria-pressed="${aiCfg.provider === id}" data-a="ai-provider" data-v="${id}">${esc(x.name)}${id === DEFAULT_PROVIDER ? ' (default)' : ''}</button>`).join('')}</div>
-      <span class="muted small">Get a key at ${esc(p.keys)}. Switching provider removes the saved key.</span></div>
+    <div class="field"><span>Provider</span><div class="seg seg--wrap" role="group" aria-label="AI provider">${Object.entries(PROVIDERS).map(([id, x]) => `<button class="seg__b ${aiCfg.provider === id ? 'is-on' : ''}" aria-pressed="${aiCfg.provider === id}" data-a="ai-provider" data-v="${id}">${esc(x.name)}</button>`).join('')}</div>
+      <span class="muted small">${aiCfg.provider === DEFAULT_PROVIDER ? 'Default: DeepSeek through OpenRouter. ' : ''}Get a key at ${esc(p.keys)}. Switching provider removes the saved key.</span></div>
     <label class="field"><span>${esc(p.name)} API key</span><input class="in" type="password" autocomplete="off" spellcheck="false" data-f="ai-key" id="ai-key" placeholder="${aiCfg.key ? '•••• saved' : 'sk-…'}" value=""></label>
-    <label class="field"><span>Model</span><input class="in" autocomplete="off" spellcheck="false" data-f="ai-model" id="ai-model" placeholder="${esc(p.model)}" value="${esc(aiCfg.model)}"><span class="muted small">Leave blank for ${esc(p.model)}.</span></label>
+    <label class="field"><span>Model</span><input class="in" autocomplete="off" spellcheck="false" data-f="ai-model" id="ai-model" placeholder="${esc(p.model)}" value="${esc(aiCfg.model)}"><span class="muted small">Leave blank for ${esc(p.model)}.${aiCfg.provider === 'openrouter' ? ' Any OpenRouter model id that supports structured outputs works.' : ''}</span></label>
     <div class="row">${aiCfg.key ? '<button class="btn btn--quiet danger" data-a="ai-forget">Remove my key</button>' : ''}<button class="btn" data-a="go-ai">Open AI coach</button></div></section>`;
 }
 

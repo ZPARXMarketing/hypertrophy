@@ -2,8 +2,8 @@
 // Routes (all JSON): POST /api/signup, POST /api/login, POST /api/logout, GET /api/me,
 // GET /api/data, PUT /api/data, POST /api/password, DELETE /api/account.
 // AI (no account needed): GET /api/ai says whether this server has a key; POST /api/ai/workout makes
-// a workout with the server's key (Worker secret DEEPSEEK_API_KEY, or OPENAI_API_KEY), AI_DAILY_LIMIT
-// uses per visitor a day. AI_PROVIDER picks one when both are set; AI_MODEL overrides the model.
+// a workout with the server's key (Worker secret OPENROUTER_API_KEY, DEEPSEEK_API_KEY or OPENAI_API_KEY),
+// AI_DAILY_LIMIT uses per visitor a day. AI_PROVIDER picks one when several are set; AI_MODEL overrides the model.
 // Passwords: PBKDF2-SHA256, 100,000 iterations (the Workers maximum), 16-byte salt.
 // Sessions: random 32-byte token in an HttpOnly cookie; only its SHA-256 is stored.
 
@@ -97,9 +97,9 @@ async function tooManyFails(db, email) {
 // The server's key is used only when the visitor has none of their own (theirs goes from the
 // browser straight to the provider and never reaches this server).
 const DAY = 86400e3;
-const KEY_VAR = { deepseek: 'DEEPSEEK_API_KEY', openai: 'OPENAI_API_KEY' };
+const KEY_VAR = { openrouter: 'OPENROUTER_API_KEY', deepseek: 'DEEPSEEK_API_KEY', openai: 'OPENAI_API_KEY' };
 function serverAi(env) {
-  const want = env.AI_PROVIDER in PROVIDERS ? [env.AI_PROVIDER] : ['deepseek', 'openai'];
+  const want = env.AI_PROVIDER in PROVIDERS ? [env.AI_PROVIDER] : ['openrouter', 'deepseek', 'openai'];
   const provider = want.find((p) => env[KEY_VAR[p]]);
   return provider ? { provider, key: env[KEY_VAR[provider]], model: env.AI_MODEL || (provider === 'openai' && env.OPENAI_MODEL) || '' } : null;
 }
@@ -127,7 +127,8 @@ async function aiRoute(req, env, url, path) {
 
   const res = await fetch(PROVIDERS[ai.provider].url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    // OpenRouter shows the app's name on its dashboard from these (optional for the others).
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'HTTP-Referer': url.origin, 'X-Title': 'Hypertrophy' },
     body: JSON.stringify(aiRequest(c.input, c.list, ai)),
   });
   const data = await res.json().catch(() => null);
