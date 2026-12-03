@@ -2,9 +2,10 @@
 
 Usage: python3 tools/build-library.py path/to/exercises.json > library.json
 Source: https://raw.githubusercontent.com/yuhonas/free-exercise-db/<COMMIT>/dist/exercises.json
-Photos are served from jsDelivr at the same pinned commit (see IMG_BASE in body.js).
+Photos are served from jsDelivr at the same pinned commit (see IMG_BASE in app.js).
+Exercises with no photos get our own drawings from img/ex/ (tools/draw-exercises.py).
 """
-import json, re, sys
+import json, os, re, sys
 
 # free-exercise-db muscle -> our body-map region
 REGION = {
@@ -45,5 +46,10 @@ for x in src:
         'l': LEVEL.get(x['level'], 2), 'c': x['category'],
         'img': len(x['images']), 'how': x['instructions'],
     })
+# No photos upstream: use our own drawings (tools/draw-exercises.py) when they exist.
+OWN = os.path.join(os.path.dirname(__file__), '..', 'img', 'ex')
+for r in lib:
+    if not r['img'] and all(os.path.exists(os.path.join(OWN, r['id'], f'{n}.svg')) for n in (0, 1)):
+        r['img'], r['own'] = 2, 1
 lib.sort(key=lambda r: r['n'].lower())
 json.dump(lib, sys.stdout, ensure_ascii=False, separators=(',', ':'))
