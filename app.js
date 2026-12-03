@@ -100,12 +100,12 @@ async function afterSignIn(email) {
   if (r?.ok && r.data.data) { S = normalise(merge(S, r.data.data)); acct.rev = r.data.rev; }
   save({ sync: false }); saveAcct();
   await syncNow();
-  ui.stack = [{ tab: 'today' }]; render(true);
+  ui.stack = [{ tab: 'body' }]; render(true);
   toast(r?.data?.data ? 'Signed in. Your data is synced.' : 'Account ready. Everything here is now saved to it.');
 }
 navigator.storage?.persist?.().catch(() => {});
 
-const ui = { stack: [{ tab: 'today' }], filter: '', confirm: null, prevHeat: null, libFilter: 'p', editHits: null, authMode: 'signup', fillSlot: null, draft: null };
+const ui = { stack: [{ tab: 'body' }], logSeg: 'history', filter: '', confirm: null, prevHeat: null, libFilter: 'p', editHits: null, authMode: 'signup', fillSlot: null, draft: null };
 const view = () => ui.stack[ui.stack.length - 1];
 const go = (v) => { ui.stack.push(v); render(true); };
 const back = () => { if (ui.stack.length > 1) ui.stack.pop(); render(true); };
@@ -467,6 +467,7 @@ function viewBody() {
       <div class="legend" aria-hidden="true"><span>Ready</span><span class="legend__bar" style="background:${RAMP_CSS}"></span><span>Just worked</span></div>
       <p class="stage__hint">Tap a muscle for its exercises</p>
     </section>
+    ${S.active ? `<button class="card row-btn hero-card is-today" data-a="tab" data-t="today"><span><b>Workout in progress</b><br><span class="muted small">${esc(S.active.name)}</span></span><span class="btn btn--primary">Resume</span></button>` : heroCard()}
     ${next.length ? `<section class="stack-s"><div class="sec-head"><h2 class="h-sec">Hit next</h2><span class="muted small">Ready, and longest since trained</span></div>
       <div class="row">${next.map((r) => `<button class="btn chip-btn ${isDue(heat[r.id], now) ? 'is-due' : ''}" data-a="muscle" data-id="${r.id}"><span class="dot" style="--c:${heatColor(0)}"></span>${esc(r.name)}<span class="muted small">${heat[r.id].last ? daysAgo(heat[r.id].last) : 'never'}</span></button>`).join('')}</div></section>` : ''}
     <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Cooldowns</h2><span class="muted small">Each set heats a muscle; about 3 hard sets is red</span></div>
@@ -719,8 +720,8 @@ function choosePlan(id) {
   const t = PLAN[id];
   S.plan = { id: uid(), templateId: id, name: t.name, goal: 'muscle', start: todayKey(), weeks: 8, days: [...t.days], sessions: structuredClone(t.sessions) };
   if (!S.settings.equip) S.settings.equip = t.equip === 'none' ? ['bw'] : PRESETS.find((p) => p.id === 'gym').equip;
-  save(); ui.stack = [{ tab: 'today' }, { name: 'schedule' }]; render(true);
-  toast('Plan set. Your first session is on Today.');
+  save(); ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; render(true);
+  toast('Plan set. Your first session is on Train.');
 }
 
 const listNames = (rs) => { const n = rs.map((r) => REGION[r].name); return n.length > 3 ? `${n.slice(0, 2).join(', ')} and ${n.length - 2} more` : n.join(n.length === 2 ? ' and ' : ', '); };
@@ -762,22 +763,68 @@ function heroCard() {
 }
 
 function viewPlans() {
+  return `${header('Plans', { backBtn: true })}
+  <main class="wrap stack">${plansSections()}</main>`;
+}
+
+function plansSections() {
   const eq = equip(), gym = eq.length > 2;
   const card = (t) => `<li><button class="card plan-opt" data-a="plan-choose" data-id="${t.id}">
       <span class="plan-opt__head"><b>${esc(t.name)}</b><span class="chip">${t.equip === 'none' ? 'No equipment' : 'Full gym'}</span></span>
       <span class="muted small">${esc(t.blurb)}</span>
       <span class="small">${t.sessions.map((x) => esc(x.name)).join(' · ')} · ${t.days.map((d) => WD[d]).join(', ')}</span></button></li>`;
   const order = [...PLANS].sort((a, b) => ((a.equip === 'gym') === gym ? -1 : 1) - ((b.equip === 'gym') === gym ? -1 : 1));
-  return `${header('Plans', { backBtn: true })}
-  <main class="wrap stack">
+  return `
     <section class="card stack-s"><h2 class="h-sec">Or describe it</h2><p class="muted small">Tell the AI coach your goal, days, time and injuries. It builds a plan from exercises your equipment allows.</p>
       <button class="btn btn--primary" data-a="go-ai">Open AI coach</button></section>
     <section class="stack-s"><h2 class="h-sec">Ready-made: just press Start</h2><ul class="list">${order.map(card).join('')}</ul></section>
     <section class="card stack-s"><h2 class="h-sec">Build your own long-term plan</h2>
       <p class="muted small">Pick a goal, how many days a week and for how long. Each session focuses on muscle groups, and you choose the exercises as you go.</p>
       <button class="btn btn--primary" data-a="go-plan-build">Build a plan</button></section>
-    ${S.plan ? `<button class="btn btn--quiet danger" data-a="plan-end">End current plan (${esc(S.plan.name)})</button>` : ''}
+    ${S.plan ? `<button class="btn btn--quiet danger" data-a="plan-end">End current plan (${esc(S.plan.name)})</button>` : ''}`;
+}
+
+// Plan tab: the current plan up top with one obvious way into its full schedule, then ways to change it.
+function viewPlanTab() {
+  if (!S.plan) return `${header('Plan')}<main class="wrap stack">
+    <section class="card stack-s callout"><h2 class="h-sec">No plan yet</h2><p class="muted small">Pick one below. Your schedule shows up here once you do.</p></section>
+    ${plansSections()}</main>`;
+  const days = schedule(S.plan, planDone(), todayKey()), heat = heatNow();
+  const doneN = days.filter((x) => x.state === 'done').length;
+  const up = days.find((x) => x.state === 'today' || x.state === 'planned');
+  const wk = weekStart(Date.now()), byDate = Object.fromEntries(days.map((x) => [x.date, x]));
+  const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(wk + 'T12:00'); d.setDate(d.getDate() + i); return localDate(d); });
+  const weekN = Math.max(1, Math.floor((new Date(wk + 'T12:00') - new Date(weekStart(S.plan.start + 'T12:00') + 'T12:00')) / 604800000) + 1);
+  const cell = (date) => {
+    const x = byDate[date], ses = x?.session != null ? S.plan.sessions[x.session] : null;
+    const st = x ? x.state : 'rest', isToday = date === todayKey();
+    return `<span class="wkday is-${st} ${isToday ? 'is-now' : ''}"><b>${WD[new Date(date + 'T12:00').getDay()]}</b><span class="wkday__s">${st === 'done' ? '✓' : st === 'missed' ? '!' : ses ? esc(ses.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 3)) : '·'}</span></span>`;
+  };
+  const upSes = up ? S.plan.sessions[up.session] : null;
+  return `${header('Plan')}
+  <main class="wrap stack">
+    <section class="card stack-s hero-card is-today">
+      <span class="small-caps">Your plan · week ${Math.min(weekN, S.plan.weeks)} of ${S.plan.weeks}</span>
+      <h2 class="hero-card__t">${esc(S.plan.name)}</h2>
+      <div class="progress"><span style="width:${Math.round((doneN / Math.max(1, days.length)) * 100)}%"></span></div>
+      <p class="small">${doneN} of ${days.length} sessions done</p>
+      <div class="wkstrip" aria-label="This week">${week.map(cell).join('')}</div>
+      <button class="sched-open" data-a="go-schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2h2v2h6V2h2v2h3v18H4V4h3zM6 9v11h12V9zm2 2h3v3H8z"/></svg>
+        <span><b>Open schedule</b><br><span class="small">Every week, day by day</span></span><span class="sched-open__go" aria-hidden="true">›</span></button>
+      ${upSes ? `<p class="small">${up.state === 'today' ? 'Today' : `Next · ${esc(fmtDate(up.date + 'T12:00', { weekday: 'long' }))}`}: <b>${esc(upSes.name)}</b></p>${regionDots(focusOf(upSes, exOfRef), heat)}
+      <button class="btn btn--primary btn--block" data-a="plan-start" data-i="${up.session}">${up.state === 'today' ? `Start ${esc(upSes.name)}` : 'Start it now anyway'}</button>` : ''}
+    </section>
+    <h2 class="h-sec">Change plan</h2>
+    ${plansSections()}
   </main>`;
+}
+
+// Log tab: history and progress behind one switch.
+function viewLog() {
+  const seg = ui.logSeg === 'progress' ? 'progress' : 'history';
+  const sw = `<div class="wrap log-seg"><div class="seg" role="group" aria-label="Log view">${[['history', 'History'], ['progress', 'Progress']].map(([k, l]) => `<button class="seg__b ${seg === k ? 'is-on' : ''}" aria-pressed="${seg === k}" data-a="log-seg" data-v="${k}">${l}</button>`).join('')}</div></div>`;
+  const head = `${header('Log')}${sw}`;
+  return seg === 'progress' ? viewProgress(head) : viewHistory(head);
 }
 
 function viewPlanBuild() {
@@ -956,7 +1003,7 @@ function viewToday() {
       <p class="small clamp">${esc(names.join(', '))}</p></div>
       <button class="btn" data-a="start" data-id="${r.id}">Start</button></li>`;
   };
-  return `${header('Today')}
+  return `${header('Train')}
   <main class="wrap stack">
     ${heroCard()}
     <button class="card row-btn ai-cta" data-a="go-ai"><span><b>Describe it, AI builds it</b><br><span class="muted small">Tell the AI coach what you want: a workout or a whole plan.</span></span><span aria-hidden="true">›</span></button>
@@ -964,7 +1011,6 @@ function viewToday() {
       ${[['Workouts', a.count, b.count], ['Sets', totalSets(a), totalSets(b)], ['Cardio min', a.cardioMin, b.cardioMin]].map(([l, v, p]) => `
       <div class="stat"><span class="stat__label">${l}</span><span class="stat__val num">${num(v)}</span><span class="small muted">Last week ${num(p)}</span></div>`).join('')}
     </section>
-    ${bodyCard()}
     <details class="more card"><summary class="h-sec">Other workouts</summary>
       <div class="stack-s more__in"><div class="sec-head"><span class="muted small">${S.routines.length} saved ${S.routines.length === 1 ? 'session' : 'sessions'}</span><button class="btn btn--quiet" data-a="new-routine">New session</button></div>
       <ul class="list">${S.routines.map(routineCard).join('')}</ul>
@@ -1140,12 +1186,12 @@ function viewSummary(id) {
   </main>`;
 }
 
-function viewHistory() {
+function viewHistory(head = header('History')) {
   const sessions = [...S.sessions].sort((a, b) => (a.date < b.date ? 1 : -1));
-  if (!sessions.length) return `${header('History')}<main class="wrap"><div class="card empty"><p>Finished workouts show up here. Start one from Today.</p><button class="btn btn--primary" data-a="tab" data-t="today">Go to Today</button></div></main>`;
+  if (!sessions.length) return `${head}<main class="wrap"><div class="card empty"><p>Finished workouts show up here. Start one from Train.</p><button class="btn btn--primary" data-a="tab" data-t="today">Go to Train</button></div></main>`;
   const groups = {};
   for (const s of sessions) (groups[weekStart(s.date)] ||= []).push(s);
-  return `${header('History')}<main class="wrap stack">${Object.entries(groups).map(([wk, list]) => `
+  return `${head}<main class="wrap stack">${Object.entries(groups).map(([wk, list]) => `
     <section class="stack-s"><h2 class="h-sec small-caps">Week of ${esc(fmtDate(wk + 'T12:00', { month: 'short', day: 'numeric' }))}</h2>
     <ul class="list">${list.map((s) => {
       const sets = s.entries.reduce((t, e) => t + workingSets(e).length, 0);
@@ -1156,7 +1202,7 @@ function viewHistory() {
     }).join('')}</ul></section>`).join('')}</main>`;
 }
 
-function viewProgress() {
+function viewProgress(head = header('Progress')) {
   const map = exById(), target = S.settings.target;
   const wk = weekStart(Date.now());
   const st = weekStats(S.sessions, map, wk);
@@ -1167,7 +1213,7 @@ function viewProgress() {
   const bt = bodyTrend(S.body);
   const lastBt = bt[bt.length - 1];
   const twoWk = (() => { if (!lastBt) return null; const d = new Date(lastBt.date + 'T12:00'); d.setDate(d.getDate() - 14); return [...bt].reverse().find((x) => x.date <= localDate(d)); })();
-  return `${header('Progress')}<main class="wrap stack">
+  return `${head}<main class="wrap stack">
     <section class="card stack-s"><div class="sec-head"><h2 class="h-sec">Sets per muscle this week</h2><span class="muted small">Target ${target}</span></div>
       ${(() => { const rs = regionSets(S.sessions, map, (d) => weekStart(d) === wk); return bars(REGIONS.filter((r) => tracked(r.id)).map((r) => ({ label: r.name, v: rs[r.id] })), { target }); })()}
       <p class="muted small">A set counts 1 for the muscle it targets and ½ for muscles that help. Change the weekly target in Settings.</p></section>
@@ -1395,7 +1441,7 @@ function aiPlan(res) {
   const days = res.days.length ? res.days : DEFAULT_DAYS[Math.max(2, Math.min(6, n))];
   const go2 = () => {
     S.plan = { id: uid(), templateId: null, name: res.title, goal: 'muscle', start: todayKey(), weeks: res.weeks || 8, days: [...days], sessions: res.sessions.map((x) => ({ name: x.name, items: x.items.map((it) => ({ ...it })), focus: [] })) };
-    save(); ui.stack = [{ tab: 'today' }, { name: 'schedule' }]; render(true); toast('Plan set. Your first session is on Today.');
+    save(); ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; render(true); toast('Plan set. Your first session is on Train.');
   };
   return S.plan ? confirmSheet('Replace your plan?', 'Your workouts stay in your history.', 'Replace', go2) : go2();
 }
@@ -1456,6 +1502,8 @@ function render(scrollTop = false) {
   const v = view();
   const main = document.getElementById('app');
   const html = v.tab === 'today' ? viewToday()
+    : v.tab === 'plan' ? viewPlanTab()
+    : v.tab === 'log' ? viewLog()
     : v.tab === 'history' ? viewHistory()
     : v.tab === 'progress' ? viewProgress()
     : v.tab === 'settings' ? viewSettings()
@@ -1482,7 +1530,7 @@ function render(scrollTop = false) {
   document.body.classList.toggle('is-welcome', v.name === 'welcome');
   const rootTab = ui.stack[0].tab;
   document.querySelectorAll('.tabs [data-t]').forEach((b) => b.setAttribute('aria-current', b.dataset.t === rootTab ? 'page' : 'false'));
-  document.querySelector('.tabs [data-t=today] .tabs__label').textContent = S.active ? 'Workout' : 'Today';
+  document.querySelector('.tabs [data-t=today] .tabs__label').textContent = S.active ? 'Workout' : 'Train';
   scrollTo(0, scrollTop ? 0 : y);
   tick();
 }
@@ -1588,7 +1636,8 @@ document.addEventListener('click', (ev) => {
       S.routines.push(r); save(); go({ name: 'routine', id: r.id });
       return toast('Saved. Rename it here if you like.');
     }
-    case 'go-plans': return go({ name: 'plans' });
+    case 'go-plans': return tab('plan');
+    case 'log-seg': ui.logSeg = d.v; return render();
     case 'go-ai': return go({ name: 'ai' });
     case 'ai-idea': { ui.ai.desc = AI_IDEAS[Number(d.i)]; render(); return document.getElementById('ai-desc')?.focus(); }
     case 'ai-again': return aiMake(ui.ai.desc);
@@ -1598,14 +1647,14 @@ document.addEventListener('click', (ev) => {
     case 'ai-provider': if (aiCfg.provider !== d.v) { aiCfg = { ...AI_BLANK, provider: d.v }; saveAi(); } return render();
     case 'ai-forget': aiCfg.key = ''; saveAi(); render(); return toast('Key removed from this device.');
     case 'go-plan-build': ui.draft = null; return go({ name: 'plan-build' });
-    case 'go-schedule': return go({ name: 'schedule' });
+    case 'go-schedule': ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; return render(true);
     case 'plan-choose': {
       if (S.plan) return confirmSheet('Switch plan?', 'Your workouts stay in your history. The schedule starts again this week.', 'Switch', () => choosePlan(d.id));
       if (!LIB) loadLib();
       return choosePlan(d.id);
     }
     case 'plan-start': return startPlanSession(Number(d.i));
-    case 'plan-end': return confirmSheet('End this plan?', 'Your workouts stay in your history.', 'End plan', () => { S.plan = null; save(); tab('today'); }, true);
+    case 'plan-end': return confirmSheet('End this plan?', 'Your workouts stay in your history.', 'End plan', () => { S.plan = null; save(); tab('plan'); }, true);
     case 'draft': {
       const dr = ui.draft, v = d.v;
       if (d.k === 'goal') { dr.goal = v; dr.intensity = GOALS[v].intensity; }
@@ -1625,7 +1674,7 @@ document.addEventListener('click', (ev) => {
       const go2 = () => {
         S.plan = { id: uid(), templateId: null, name: `${GOALS[dr.goal].name}: ${SPLITS[dr.split].name}`, goal: dr.goal, start: todayKey(), weeks: dr.weeks, days: [...dr.days], sessions: structuredClone(SPLITS[dr.split].sessions) };
         S.settings.intensity = dr.intensity; save(); if (!LIB) loadLib();
-        ui.stack = [{ tab: 'today' }, { name: 'schedule' }]; render(true); toast('Plan set. Exercises are picked for you; swap any from its Options.');
+        ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; render(true); toast('Plan set. Exercises are picked for you; swap any from its Options.');
       };
       return S.plan ? confirmSheet('Replace your plan?', 'Your workouts stay in your history.', 'Replace', go2) : go2();
     }
@@ -1639,7 +1688,7 @@ document.addEventListener('click', (ev) => {
     case 'slot-more': ui.fillSlot = { s: d.s, e: d.e }; ui.libFilter = 'p'; return go({ name: 'muscle', id: d.r });
     case 'bonus': return addBonus([ui.bonus[Number(d.i)]]);
     case 'bonus-all': return addBonus(ui.bonus);
-    case 'guest': acct.welcomed = true; saveAcct(); return tab('today');
+    case 'guest': acct.welcomed = true; saveAcct(); return tab('body');
     case 'go-auth': ui.authMode = d.m; return go({ name: 'auth' });
     case 'auth-mode': ui.authMode = d.m; return render();
     case 'go-password': return go({ name: 'password' });
@@ -1686,7 +1735,7 @@ document.addEventListener('click', (ev) => {
     case 'unit': S.settings.unit = d.u; save(); return render();
     case 'reader': return document.querySelector('legible-reader')?.toggle(true);
     case 'export': return exportBackup();
-    case 'wipe': return confirmSheet('Delete all data?', acct.email ? 'Every workout, routine and setting will be erased, on this device and in your account. Export a backup first if you might want it.' : 'Every workout, routine and setting on this device will be erased. Export a backup first if you might want it.', 'Delete everything', () => { S = fresh(); acct.force = true; saveAcct(); save(); tab('today'); toast('All data deleted.'); }, true);
+    case 'wipe': return confirmSheet('Delete all data?', acct.email ? 'Every workout, routine and setting will be erased, on this device and in your account. Export a backup first if you might want it.' : 'Every workout, routine and setting on this device will be erased. Export a backup first if you might want it.', 'Delete everything', () => { S = fresh(); acct.force = true; saveAcct(); save(); tab('body'); toast('All data deleted.'); }, true);
   }
 });
 
@@ -1824,7 +1873,7 @@ async function signOut() {
   acct = { email: null, rev: 0, dirty: false, syncedAt: 0, welcomed: false, force: false }; saveAcct();
   S = fresh(); save({ sync: false }); ui.prevHeat = null; ui.ai = null;
   aiCfg = { ...AI_BLANK }; saveAi(); // a shared device shouldn't keep the last person's key
-  ui.stack = [{ tab: 'today' }, { name: 'welcome' }]; render(true);
+  ui.stack = [{ tab: 'body' }, { name: 'welcome' }]; render(true);
 }
 
 function exportBackup() {
@@ -1887,7 +1936,8 @@ document.addEventListener('legible-change', (ev) => {
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 if (S.active) keepAwake(true);
-if (!acct.welcomed) ui.stack = [{ tab: 'today' }, { name: 'welcome' }];
+if (S.active) ui.stack = [{ tab: 'today' }];
+if (!acct.welcomed) ui.stack = [{ tab: 'body' }, { name: 'welcome' }];
 render(true);
 if (acct.email) { if (acct.dirty) syncNow(); else pull(); }
 if (S.plan || S.active) loadLib();

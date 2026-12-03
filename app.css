@@ -501,3 +501,19 @@ body.is-welcome #app { padding-bottom: 32px; }
 .how__steps .steps { padding-top: 4px; }
 .how__steps summary::after { content: "›"; margin-left: 8px; color: var(--accent); font-size: 1.3em; transition: transform .2s; }
 .how__steps[open] summary::after { transform: rotate(90deg); }
+
+/* Plan tab: this week at a glance and one obvious way into the schedule */
+.wkstrip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.wkday { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border: 2px solid var(--line); border-radius: var(--radius-md); font-size: 0.8125em; min-width: 0; }
+.wkday__s { font-weight: 600; }
+.wkday.is-rest { border-style: dashed; color: var(--ink-2); }
+.wkday.is-done { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.wkday.is-missed { border-color: var(--ink-2); color: var(--ink-2); }
+.wkday.is-now { border-width: 3px; border-color: var(--accent); }
+.sched-open { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 10px 14px; border: 2px solid var(--accent); border-radius: var(--radius-md); background: var(--surface); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.sched-open svg { width: 30px; height: 30px; fill: var(--accent); flex: none; }
+.sched-open > span:nth-of-type(1) { flex: 1; }
+.sched-open__go { font-size: 1.75em; color: var(--accent); line-height: 1; }
+.sched-open:active { background: color-mix(in oklab, var(--accent) 12%, var(--surface)); }
+.log-seg { padding-top: 12px; }
+.log-seg + main { padding-top: 12px; }
