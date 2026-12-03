@@ -254,7 +254,7 @@ select.in { padding-right: 8px; }
 @media (prefers-reduced-motion: reduce) { .rest__fill { transition: none; } .btn:active { transform: none; } }
 
 /* ---------- Body map ----------
-   The stage is a fixed dark "scanner" in every theme: heat colours need a dark ground to glow,
+   The stage is a fixed dark panel in every theme: heat colours need a dark ground to glow,
    and its text is set light on it. Heat colours come from body.js (a thermal ramp), not tokens. */
 .stage {
   --s-bg: #070b14; --s-ink: #eef3ff; --s-ink2: #a9b6d0; --s-line: #26324a;
@@ -271,12 +271,6 @@ select.in { padding-right: 8px; }
   background-image: linear-gradient(rgba(140,170,255,.06) 1px, transparent 1px), linear-gradient(90deg, rgba(140,170,255,.06) 1px, transparent 1px);
   background-size: 22px 22px; mask-image: radial-gradient(90% 80% at 50% 45%, #000 40%, transparent 100%);
 }
-.stage::after { /* scan line */
-  content: ""; position: absolute; left: 0; right: 0; height: 90px; top: -90px; z-index: 2; pointer-events: none;
-  background: linear-gradient(180deg, transparent, rgba(120,190,255,.10) 70%, rgba(170,220,255,.35) 98%, transparent);
-  animation: scan 7s cubic-bezier(.45,0,.55,1) infinite;
-}
-@keyframes scan { 0% { transform: translateY(0); opacity: 0; } 8% { opacity: 1; } 60% { opacity: 1; } 70%, 100% { transform: translateY(calc(100% + 900px)); opacity: 0; } }
 .stage .muted, .stage__lbl, .stage figcaption, .stage__hint, .stage__k { color: var(--s-ink2); }
 .stage .h-sec { color: var(--s-ink); }
 .stage__stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -419,7 +413,7 @@ select.in { padding-right: 8px; }
   .fig { max-height: 560px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .stage::after, .fig .glow, .fig .m.is-due polygon, .tile.is-due, .fig .m.ignite, .fig .m.ignite polygon { animation: none; }
+  .fig .glow, .fig .m.is-due polygon, .tile.is-due, .fig .m.ignite, .fig .m.ignite polygon { animation: none; }
   .flip__b { animation-duration: 6s; }
 }
 
