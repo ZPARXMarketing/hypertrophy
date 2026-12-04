@@ -1,5 +1,5 @@
 // Offline shell. Bump VERSION whenever a shipped file changes so phones pick up the new build.
-const VERSION = 'hyp-v12';
+const VERSION = 'hyp-v13';
 const SHELL = [
   './', 'index.html', 'app.css', 'app.js', 'logic.js', 'data.js', 'body.js', 'bodymap.js', 'plan.js', 'sync.js', 'ai.js', 'library.json', 'manifest.webmanifest',
   'vendor/legible/tokens.css', 'vendor/legible/legible-reader.js',

@@ -224,8 +224,9 @@ export function regionSets(sessions, exById, inWeek) {
 }
 
 // No-equipment moves the photo library lacks, so every region has something with no gear.
-// No photos; steps only. Ids start with x- so they never clash with library ids.
-const X = (id, n, p, s, how) => ({ id, n, e: 'bw', p, s, l: 1, c: 'strength', img: 0, how });
+// Their start and finish pictures are our own drawings (tools/draw-exercises.py, img/ex/<id>/).
+// Ids start with x- so they never clash with library ids.
+const X = (id, n, p, s, how) => ({ id, n, e: 'bw', p, s, l: 1, c: 'strength', img: 2, own: 1, how });
 export const EXTRAS = [
   X('x-calf-raise', 'Bodyweight calf raise', ['calves'], [], [
     'Stand with the balls of your feet on a step, heels hanging off. Hold a wall or rail for balance.',
