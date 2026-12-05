@@ -100,7 +100,7 @@ async function afterSignIn(email) {
   if (r?.ok && r.data.data) { S = normalise(merge(S, r.data.data)); acct.rev = r.data.rev; }
   save({ sync: false }); saveAcct();
   await syncNow();
-  ui.stack = [{ tab: 'body' }]; render(true);
+  ui.stack = ui.afterAuth === 'ai' ? [{ tab: 'body' }, { name: 'ai' }] : [{ tab: 'body' }]; ui.afterAuth = null; render(true);
   toast(r?.data?.data ? 'Signed in. Your data is synced.' : 'Account ready. Everything here is now saved to it.');
 }
 navigator.storage?.persist?.().catch(() => {});
@@ -1377,7 +1377,7 @@ function viewExEdit(id, target) {
 // ---------- AI coach ----------
 // Describe a workout in words; the AI picks from exercises the app knows and your equipment allows.
 // Your own key (Settings: OpenRouter, running DeepSeek, by default; or DeepSeek or OpenAI) goes from this device straight to that
-// provider and is never synced or exported. Without one, the server's key is used if the site has one.
+// provider and is never synced or exported. Without one, signed-in users use the server's key if the site has one.
 const AIKEY = 'hypertrophy.ai';
 const AI_BLANK = { provider: DEFAULT_PROVIDER, key: '', model: '' };
 let aiCfg = (() => {
@@ -1391,7 +1391,7 @@ const aiP = () => providerOf(aiCfg.provider);
 const saveAi = () => { try { localStorage.setItem(AIKEY, JSON.stringify(aiCfg)); } catch { /* storage blocked */ } };
 let aiServer = null; // null: not asked yet; true/false: whether this site has a key
 const askServer = () => api('ai').then((r) => { aiServer = !!r.data?.server; render(); }).catch(() => { aiServer = false; render(); });
-const aiReady = () => !!aiCfg.key || aiServer === true;
+const aiReady = () => !!aiCfg.key || (aiServer === true && !!acct.email);
 const AI_IDEAS = [
   '45 minutes, chest and back, I have dumbbells and a bench',
   '3 days a week to build muscle, full gym, bad left shoulder',
@@ -1416,6 +1416,7 @@ async function aiMake(desc) {
       if (!res.ok) throw new Error(res.status === 401 ? `${aiP().name} didn’t accept your key. Check it in Settings → AI coach.` : res.status === 402 ? `Your ${aiP().name} account is out of credit.` : `${aiP().name} said: ${data?.error?.message || `error ${res.status}`}`);
     } else {
       const r = await api('ai/workout', { method: 'POST', body: { ...input, candidates: list } });
+      if (r.status === 401) { if (acct.email) signedOut(); throw new Error('Sign in to use this site’s AI, or add your own key in Settings → AI coach.'); }
       if (!r.ok) throw new Error(r.data?.error || 'Couldn’t reach the AI. Try again.');
       data = r.data;
     }
@@ -1468,7 +1469,12 @@ function aiResult(res) {
 function viewAI() {
   const a = (ui.ai ||= { desc: '', busy: false, err: '', result: null });
   if (aiServer === null && !aiCfg.key) askServer();
-  const src = aiCfg.key ? `Using your ${aiP().name} key.` : aiServer ? 'Using this site’s AI. You can add your own key in Settings.' : aiServer === false ? '' : 'Checking…';
+  const src = aiCfg.key ? `Using your ${aiP().name} key.` : aiServer ? 'Using this site’s AI with your account. You can add your own key in Settings.' : aiServer === false ? '' : 'Checking…';
+  const gate = aiServer && !acct.email // the site's AI is for accounts; a guest signs in or brings a key
+    ? `<p class="small">Sign in to use the AI coach free, or add your own OpenRouter, DeepSeek or OpenAI key.</p>
+      <div class="row"><button type="button" class="btn btn--primary" data-a="ai-auth" data-m="signin">Sign in</button><button type="button" class="btn" data-a="ai-auth" data-m="signup">Create account</button></div>
+      <button type="button" class="btn btn--quiet btn--block" data-a="tab" data-t="settings">Use my own key</button>`
+    : `<p class="small">This site has no AI key. Add your own OpenRouter, DeepSeek or OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Add a key in Settings</button>`;
   return `${header('AI coach', { backBtn: true })}
   <main class="wrap stack">
     <form class="card stack-s" data-form="ai">
@@ -1476,8 +1482,7 @@ function viewAI() {
         <textarea class="in" name="desc" id="ai-desc" rows="4" maxlength="${MAX_DESC}" placeholder="Goal, time, days a week, injuries, what you like or hate…" ${a.busy ? 'disabled' : ''}>${esc(a.desc)}</textarea></label>
       ${a.desc ? '' : `<div class="row">${AI_IDEAS.map((t, i) => `<button type="button" class="chip chip--btn" data-a="ai-idea" data-i="${i}">${esc(t)}</button>`).join('')}</div>`}
       <p class="muted small">It picks only exercises in the app that your equipment allows (${esc(equipLabel(equip()))}). <button type="button" class="btn btn--quiet" data-a="go-equip">Change</button></p>
-      ${aiReady() || aiServer === null ? `<button class="btn btn--primary btn--block btn--big" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Building your workout…' : 'Build it'}</button><p class="muted small center">${esc(src)}</p>`
-        : `<p class="small">This site has no AI key. Add your own OpenRouter, DeepSeek or OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Add a key in Settings</button>`}
+      ${aiReady() || aiServer === null ? `<button class="btn btn--primary btn--block btn--big" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Building your workout…' : 'Build it'}</button><p class="muted small center">${esc(src)}</p>` : gate}
       ${a.err ? `<p class="small danger" role="alert">${esc(a.err)}</p>` : ''}
     </form>
     ${a.result ? aiResult(a.result) : ''}
@@ -1488,7 +1493,7 @@ function aiSettings() {
   if (aiServer === null) askServer();
   const p = aiP();
   return `<section class="card stack-s" id="ai-settings"><h2 class="h-sec">AI coach</h2>
-    <p class="muted small">Describe a workout and the AI builds it. ${aiServer ? 'This site has its own key, so this is optional.' : 'Add an API key to use it.'} Your key stays on this device: it isn’t synced, backed up or sent to this site’s server, only to ${esc(p.name)}.</p>
+    <p class="muted small">Describe a workout and the AI builds it. ${aiServer ? (acct.email ? 'You’re signed in, so this site’s AI is yours to use and a key is optional.' : 'Sign in to use this site’s AI, or add your own API key.') : 'Add an API key to use it.'} Your key stays on this device: it isn’t synced, backed up or sent to this site’s server, only to ${esc(p.name)}.</p>
     <div class="field"><span>Provider</span><div class="seg seg--wrap" role="group" aria-label="AI provider">${Object.entries(PROVIDERS).map(([id, x]) => `<button class="seg__b ${aiCfg.provider === id ? 'is-on' : ''}" aria-pressed="${aiCfg.provider === id}" data-a="ai-provider" data-v="${id}">${esc(x.name)}</button>`).join('')}</div>
       <span class="muted small">${aiCfg.provider === DEFAULT_PROVIDER ? 'Default: DeepSeek through OpenRouter. ' : ''}Get a key at ${esc(p.keys)}. Switching provider removes the saved key.</span></div>
     <label class="field"><span>${esc(p.name)} API key</span><input class="in" type="password" autocomplete="off" spellcheck="false" data-f="ai-key" id="ai-key" placeholder="${aiCfg.key ? '•••• saved' : 'sk-…'}" value=""></label>
@@ -1640,6 +1645,7 @@ document.addEventListener('click', (ev) => {
     case 'go-plans': return tab('plan');
     case 'log-seg': ui.logSeg = d.v; return render();
     case 'go-ai': return go({ name: 'ai' });
+    case 'ai-auth': ui.authMode = d.m; ui.afterAuth = 'ai'; return go({ name: 'auth' });
     case 'ai-idea': { ui.ai.desc = AI_IDEAS[Number(d.i)]; render(); return document.getElementById('ai-desc')?.focus(); }
     case 'ai-again': return aiMake(ui.ai.desc);
     case 'ai-start': return ui.ai?.result && aiStart(ui.ai.result, Number(d.i));
@@ -1690,7 +1696,7 @@ document.addEventListener('click', (ev) => {
     case 'bonus': return addBonus([ui.bonus[Number(d.i)]]);
     case 'bonus-all': return addBonus(ui.bonus);
     case 'guest': acct.welcomed = true; saveAcct(); return tab('body');
-    case 'go-auth': ui.authMode = d.m; return go({ name: 'auth' });
+    case 'go-auth': ui.authMode = d.m; ui.afterAuth = null; return go({ name: 'auth' });
     case 'auth-mode': ui.authMode = d.m; return render();
     case 'go-password': return go({ name: 'password' });
     case 'go-delete-acct': return go({ name: 'delete-acct' });
