@@ -4,7 +4,7 @@ A workout logger built to make progressive overload automatic, with an AI coach 
 
 ## What it does
 
-- **AI coach.** Describe what you want ("3 days a week, full gym, bad left shoulder") and the AI builds a single workout or a weekly plan. It only picks exercises from the app's library that your equipment allows, so every pick has photos, muscles and automatic progression. Start it now, save it as sessions, or make it your plan. Runs on DeepSeek through OpenRouter by default (DeepSeek's own API and OpenAI are the other choices). Uses your own key (Settings → AI coach) if you add one; otherwise the server's key if the site has one.
+- **AI coach.** Describe what you want ("3 days a week, full gym, bad left shoulder") and the AI builds a single workout or a weekly plan. It only picks exercises from the app's library that your equipment allows, so every pick has photos, muscles and automatic progression. Start it now, save it as sessions, or make it your plan. Runs on DeepSeek through OpenRouter by default (DeepSeek's own API and OpenAI are the other choices). Uses your own key (Settings → AI coach) if you add one; otherwise, once signed in, the server's key if the site has one.
 - **One button to start.** Today leads with what to train next (the plan's session or the next routine) and a big Start button. Other routines sit under "Other workouts".
 - **How to do it, as you lift.** Each exercise in a workout shows its start and finish photos, alternating to show the movement, with its steps one tap away. Settings can turn it off.
 - **Focus mode.** One exercise and one set at a time: big weight and rep steppers, optional "reps left in the tank", then Log set. The rest timer starts and the next exercise comes up when one is done. "List" in the header switches to every set at once (and back); Settings turns it off.
@@ -46,19 +46,19 @@ Everything is stored in `localStorage` on the device (key `hypertrophy.v1`). Sig
 `ai.js` builds the request and checks the reply; app.js and worker.js share it. Providers: **OpenRouter** (default, `deepseek/deepseek-v4.1-flash`, strict JSON schema), **DeepSeek** direct (`deepseek-chat`, JSON mode with the shape in the prompt) and **OpenAI** (`gpt-4.1-mini`, strict JSON schema). All use the Chat Completions format and accept calls straight from the browser.
 
 - **Your own key:** Settings → AI coach. It's kept in this browser only (`localStorage` key `hypertrophy.ai`), never synced, exported or sent to the app's server; the browser calls the provider directly. Signing out removes it.
-- **The server's key:** set a Worker secret and every visitor without a key of their own can use the AI coach, capped per visitor per day (counted by a hash of their IP in D1):
+- **The server's key:** set a Worker secret and every signed-in user without a key of their own can use the AI coach, capped per account per day (counted in D1). Guests are asked to sign in or add their own key:
 
 ```bash
 npx wrangler secret put OPENROUTER_API_KEY
 ```
 
-Or `DEEPSEEK_API_KEY` / `OPENAI_API_KEY`. With several set, the first of OpenRouter, DeepSeek, OpenAI is used unless `AI_PROVIDER` names one. Optional variables: `AI_MODEL` (the provider's model, defaults above) and `AI_DAILY_LIMIT` (default 20 per visitor a day). Without a server key, the AI coach asks visitors to add their own.
+Or `DEEPSEEK_API_KEY` / `OPENAI_API_KEY`. With several set, the first of OpenRouter, DeepSeek, OpenAI is used unless `AI_PROVIDER` names one. Optional variables: `AI_MODEL` (the provider's model, defaults above) and `AI_DAILY_LIMIT` (default 20 per account a day). Without a server key, the AI coach asks visitors to add their own.
 
 ## Run your own copy
 
 1. Fork or clone this repo.
 2. `npx wrangler deploy` (needs a free Cloudflare account; the D1 database is created on the first deploy).
-3. Optional: `npx wrangler secret put OPENROUTER_API_KEY` to give everyone the AI coach.
+3. Optional: `npx wrangler secret put OPENROUTER_API_KEY` to give signed-in users the AI coach.
 
 Any static host works for the app alone (no accounts or server AI); the AI coach then works with each user's own key.
 
