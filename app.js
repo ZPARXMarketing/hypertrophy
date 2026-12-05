@@ -365,7 +365,8 @@ function bars(items, { target } = {}) {
 
 // ---------- body map ----------
 const IMG_BASE = 'https://cdn.jsdelivr.net/gh/yuhonas/free-exercise-db@f00c92c7dcf1216a928a52c3706c7ce8e2f71ed5/exercises/';
-const img = (id, n) => `${IMG_BASE}${encodeURIComponent(id)}/${n}.jpg`;
+// Exercises the photo set lacks have our own drawings (tools/draw-exercises.py), served from img/ex/.
+const img = (x, n) => (x.own ? `img/ex/${encodeURIComponent(x.id)}/${n}.svg` : `${IMG_BASE}${encodeURIComponent(x.id)}/${n}.jpg`);
 let LIB = null, LIB_BY = {}, libLoading = null;
 function loadLib() {
   libLoading ||= fetch('library.json').then((r) => r.json()).then((d) => {
@@ -489,7 +490,7 @@ function viewMuscle(id) {
   const main = all.filter((x) => x.p.includes(id)), helps = all.filter((x) => !x.p.includes(id));
   const shown = ui.libFilter === 's' ? helps : main;
   const row = (x) => `<li class="exrow"><button class="card exrow__main" data-a="lib" data-id="${esc(x.id)}">
-      ${x.img ? `<img class="thumb" crossorigin="anonymous" loading="lazy" decoding="async" src="${img(x.id, 0)}" alt="">` : `<span class="thumb thumb--fig">${figure(['traps', 'lats', 'lowerback', 'glutes', 'hamstrings', 'triceps'].includes(x.p[0]) ? 'back' : 'front', { hits: x })}</span>`}
+      ${x.img ? `<img class="thumb" crossorigin="anonymous" loading="lazy" decoding="async" src="${img(x, 0)}" alt="">` : `<span class="thumb thumb--fig">${figure(['traps', 'lats', 'lowerback', 'glutes', 'hamstrings', 'triceps'].includes(x.p[0]) ? 'back' : 'front', { hits: x })}</span>`}
       <span class="exrow__txt"><b>${esc(x.n)}</b><span class="muted small">${esc(EQUIP_NAME[x.e])} · ${LEVEL[x.l]}</span></span></button>
     <button class="btn btn--sq exrow__add" data-a="quick-add" data-id="${esc(x.id)}" aria-label="Add ${esc(x.n)} to ${esc(buildR()?.name || 'a workout or session')}">+</button></li>`;
   return `${header(esc(r.name), { backBtn: true })}
@@ -520,7 +521,7 @@ function viewMuscle(id) {
 }
 
 // Start and finish photos that alternate to show the movement. Tap to pause.
-const flip = (x, cls = '') => `<button class="flip ${cls}" data-a="flip" aria-label="Pause or play the movement"><img crossorigin="anonymous" src="${img(x.id, 0)}" alt="${esc(x.n)}: start position"><img class="flip__b" crossorigin="anonymous" src="${img(x.id, 1)}" alt="${esc(x.n)}: end position">
+const flip = (x, cls = '') => `<button class="flip ${cls}" data-a="flip" aria-label="Pause or play the movement"><img crossorigin="anonymous" src="${img(x, 0)}" alt="${esc(x.n)}: start position"><img class="flip__b" crossorigin="anonymous" src="${img(x, 1)}" alt="${esc(x.n)}: end position">
       <span class="flip__lbl" aria-hidden="true"><span>Start</span><span>Finish</span></span></button>`;
 
 // During a workout: the exercise's photos and steps, right on the card. The steps stay folded (so
@@ -553,7 +554,7 @@ function viewLib(id) {
       <div class="stack-s"><div class="row"><span class="small stage__k">Main</span>${regs(x.p)}</div>${x.s.length ? `<div class="row"><span class="small stage__k">Helps</span>${regs(x.s)}</div>` : ''}</div></section>
     <section class="card stack-s"><h2 class="h-sec">How to do it</h2><ol class="steps">${x.how.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></section>
     ${addButtons(x)}
-    ${x.img ? '<p class="muted small center">Photos: free-exercise-db (public domain)</p>' : ''}
+    ${x.img ? `<p class="muted small center">${x.own ? 'Illustration: Hypertrophy' : 'Photos: free-exercise-db (public domain)'}</p>` : ''}
   </main>`;
 }
 
