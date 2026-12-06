@@ -1,9 +1,9 @@
 // Accounts API for Hypertrophy, on Cloudflare Workers + D1. Everything else is a static asset.
 // Routes (all JSON): POST /api/signup, POST /api/login, POST /api/logout, GET /api/me,
 // GET /api/data, PUT /api/data, POST /api/password, DELETE /api/account.
-// AI (no account needed): GET /api/ai says whether this server has a key; POST /api/ai/workout makes
-// a workout with the server's key (Worker secret OPENROUTER_API_KEY, DEEPSEEK_API_KEY or OPENAI_API_KEY),
-// AI_DAILY_LIMIT uses per visitor a day. AI_PROVIDER picks one when several are set; AI_MODEL overrides the model.
+// AI: GET /api/ai says whether this server has a key; POST /api/ai/workout makes a workout with the
+// server's key (Worker secret OPENROUTER_API_KEY, DEEPSEEK_API_KEY or OPENAI_API_KEY), for signed-in
+// users only, AI_DAILY_LIMIT uses per account a day. AI_PROVIDER picks one when several are set; AI_MODEL overrides the model.
 // Passwords: PBKDF2-SHA256, 100,000 iterations (the Workers maximum), 16-byte salt.
 // Sessions: random 32-byte token in an HttpOnly cookie; only its SHA-256 is stored.
 
@@ -112,18 +112,18 @@ async function aiRoute(req, env, url, path) {
   if (!(req.headers.get('Content-Type') || '').startsWith('application/json')) return err(415, 'Send JSON.');
   if (!key) return err(503, 'This server has no AI key. Add your own key in Settings → AI coach.');
   if (Number(req.headers.get('Content-Length') || 0) > 100_000) return err(413, 'Too much to send.');
+
+  // The server's key is for signed-in users only, capped per account a day. Needs the D1 database.
+  const db = env.DB;
+  if (!db) return err(503, 'Accounts aren’t set up on this server, so its AI can’t be used. Add your own key in Settings → AI coach.');
+  await init(db);
+  const user = await currentUser(db, req);
+  if (!user) return err(401, 'Sign in to use this site’s AI, or add your own key in Settings → AI coach.');
   const c = checkBody(await req.json().catch(() => ({})));
   if (c.error) return err(400, c.error);
-
-  // Per-visitor daily cap, counted by a hash of the IP (no IP is stored). Needs the D1 database.
-  const db = env.DB, limit = Math.max(1, Number(env.AI_DAILY_LIMIT) || 20);
-  let who = null;
-  if (db) {
-    await init(db);
-    who = await sha256(`ai:${req.headers.get('CF-Connecting-IP') || 'unknown'}`);
-    const r = await db.prepare('SELECT COUNT(*) AS n FROM ai_uses WHERE who = ? AND at > ?').bind(who, Date.now() - DAY).first();
-    if (r.n >= limit) return err(429, `That’s today’s ${limit} free AI workouts. Try again tomorrow, or add your own key in Settings → AI coach.`);
-  }
+  const limit = Math.max(1, Number(env.AI_DAILY_LIMIT) || 20), who = `user:${user.id}`;
+  const r = await db.prepare('SELECT COUNT(*) AS n FROM ai_uses WHERE who = ? AND at > ?').bind(who, Date.now() - DAY).first();
+  if (r.n >= limit) return err(429, `That’s today’s ${limit} free AI workouts. Try again tomorrow, or add your own key in Settings → AI coach.`);
 
   const res = await fetch(PROVIDERS[ai.provider].url, {
     method: 'POST',
@@ -133,7 +133,7 @@ async function aiRoute(req, env, url, path) {
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) { console.error(ai.provider, res.status, data?.error?.message); return err(502, 'The AI service didn’t answer. Try again in a minute.'); }
-  if (db) await db.batch([
+  await db.batch([
     db.prepare('INSERT INTO ai_uses (who, at) VALUES (?, ?)').bind(who, Date.now()),
     db.prepare('DELETE FROM ai_uses WHERE at < ?').bind(Date.now() - DAY),
   ]);
