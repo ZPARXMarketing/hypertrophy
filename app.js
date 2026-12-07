@@ -94,14 +94,43 @@ addEventListener('online', () => (acct.dirty ? syncNow() : pull()));
 function normalise(d) { const f = fresh(); return { ...f, ...d, settings: { ...f.settings, ...d.settings } }; }
 
 // Signed in: whatever this browser holds (guest data included) is merged into the account.
-async function afterSignIn(email) {
-  acct = { ...acct, email, rev: 0, dirty: true, welcomed: true, force: false };
+async function afterSignIn(email, verified = true, sent = false) {
+  acct = { ...acct, email, verified, rev: 0, dirty: true, welcomed: true, force: false };
   const r = await api('data').catch(() => null);
   if (r?.ok && r.data.data) { S = normalise(merge(S, r.data.data)); acct.rev = r.data.rev; }
   save({ sync: false }); saveAcct();
   await syncNow();
   ui.stack = ui.afterAuth === 'ai' ? [{ tab: 'body' }, { name: 'ai' }] : [{ tab: 'body' }]; ui.afterAuth = null; render(true);
-  toast(r?.data?.data ? 'Signed in. Your data is synced.' : 'Account ready. Everything here is now saved to it.');
+  toast(!verified && sent ? 'Account ready. Check your email for a link to confirm it.' : r?.data?.data ? 'Signed in. Your data is synced.' : 'Account ready. Everything here is now saved to it.');
+}
+
+// Email confirmation (only when the server sends mail) and Turnstile (only when it has keys).
+let cfg = null; // { turnstile: site key or null, verify: bool }
+const askConfig = () => cfg || api('config').then((r) => { cfg = r.ok ? r.data : { turnstile: null, verify: false }; render(); }).catch(() => { cfg = { turnstile: null, verify: false }; });
+async function refreshMe() {
+  if (!acct.email || !navigator.onLine) return;
+  const r = await api('me').catch(() => null);
+  if (r?.status === 401) return signedOut();
+  if (r?.ok) { acct.verified = r.data.verified !== false; saveAcct(); render(); }
+}
+async function resendVerify() {
+  const r = await api('verify/resend', { method: 'POST', body: {} }).catch(() => null);
+  if (r?.data?.verified) { acct.verified = true; saveAcct(); render(); return toast('Your email is confirmed.'); }
+  toast(r?.ok ? `Sent. Check ${acct.email} (and spam).` : r?.data?.error || 'Couldn’t reach the server. Try again.');
+}
+let tsLoading = null;
+function mountTurnstile() {
+  const box = document.getElementById('ts-box');
+  if (!box || box.childElementCount || !cfg?.turnstile) return;
+  ui.tsToken = '';
+  tsLoading ||= new Promise((ok, no) => {
+    const sc = Object.assign(document.createElement('script'), { src: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit', async: true, onload: ok, onerror: () => { tsLoading = null; no(); } });
+    document.head.append(sc);
+  });
+  tsLoading.then(() => {
+    if (!box.isConnected || box.childElementCount) return;
+    ui.tsWidget = window.turnstile.render(box, { sitekey: cfg.turnstile, callback: (t) => { ui.tsToken = t; }, 'expired-callback': () => { ui.tsToken = ''; } });
+  }).catch(() => {});
 }
 navigator.storage?.persist?.().catch(() => {});
 
@@ -933,6 +962,7 @@ function viewWelcome() {
 
 function viewAuth() {
   const up = ui.authMode === 'signup';
+  if (up) { askConfig(); setTimeout(mountTurnstile, 0); }
   const hasData = S.sessions.length || S.body.length;
   return `${header(up ? 'Create account' : 'Sign in', { backBtn: true })}
   <main class="wrap stack">
@@ -944,6 +974,7 @@ function viewAuth() {
       <label class="field"><span>Email</span><input class="in" type="email" name="email" autocomplete="email" required id="auth-email"></label>
       <label class="field"><span>Password</span><input class="in" type="password" name="password" autocomplete="${up ? 'new-password' : 'current-password'}" minlength="${up ? 10 : 1}" required id="auth-pw">
         ${up ? '<span class="muted small">At least 10 characters. There’s no password reset by email yet, so keep it somewhere safe.</span>' : ''}</label>
+      ${up && cfg?.turnstile ? '<div id="ts-box" class="ts-box"></div>' : ''}
       <p class="auth-err danger small" role="alert" hidden></p>
       <button class="btn btn--primary">${up ? 'Create account' : 'Sign in'}</button>
     </form>
@@ -957,7 +988,8 @@ function accountSection() {
       <div class="row"><button class="btn btn--primary" data-a="go-auth" data-m="signup">Create account</button><button class="btn" data-a="go-auth" data-m="signin">Sign in</button></div></section>`;
   }
   return `<section class="card stack-s"><h2 class="h-sec">Account</h2>
-    <p><b>${esc(acct.email)}</b><br><span class="muted small">${acct.dirty ? 'Changes waiting to sync' : acct.syncedAt ? `Synced ${esc(fmtTime(acct.syncedAt))}, ${daysAgo(acct.syncedAt)}` : 'Synced'}${navigator.onLine ? '' : ' · offline'}</span></p>
+    <p><b>${esc(acct.email)}</b>${acct.verified === false ? ' <span class="danger small">Not confirmed</span>' : ''}<br><span class="muted small">${acct.dirty ? 'Changes waiting to sync' : acct.syncedAt ? `Synced ${esc(fmtTime(acct.syncedAt))}, ${daysAgo(acct.syncedAt)}` : 'Synced'}${navigator.onLine ? '' : ' · offline'}</span></p>
+    ${acct.verified === false ? '<p class="muted small">Confirm your email to use this site’s AI coach. <button class="btn btn--quiet" data-a="verify-resend">Send the link again</button></p>' : ''}
     <div class="row"><button class="btn" data-a="sync">Sync now</button><button class="btn" data-a="go-password">Change password</button><button class="btn" data-a="signout">Sign out</button></div>
     <button class="btn btn--quiet danger" data-a="go-delete-acct">Delete account</button></section>`;
 }
@@ -1391,7 +1423,7 @@ const aiP = () => providerOf(aiCfg.provider);
 const saveAi = () => { try { localStorage.setItem(AIKEY, JSON.stringify(aiCfg)); } catch { /* storage blocked */ } };
 let aiServer = null; // null: not asked yet; true/false: whether this site has a key
 const askServer = () => api('ai').then((r) => { aiServer = !!r.data?.server; render(); }).catch(() => { aiServer = false; render(); });
-const aiReady = () => !!aiCfg.key || (aiServer === true && !!acct.email);
+const aiReady = () => !!aiCfg.key || (aiServer === true && !!acct.email && acct.verified !== false);
 const AI_IDEAS = [
   '45 minutes, chest and back, I have dumbbells and a bench',
   '3 days a week to build muscle, full gym, bad left shoulder',
@@ -1417,6 +1449,7 @@ async function aiMake(desc) {
     } else {
       const r = await api('ai/workout', { method: 'POST', body: { ...input, candidates: list } });
       if (r.status === 401) { if (acct.email) signedOut(); throw new Error('Sign in to use this site’s AI, or add your own key in Settings → AI coach.'); }
+      if (r.status === 403 && r.data?.unverified) { acct.verified = false; saveAcct(); throw new Error(r.data.error); }
       if (!r.ok) throw new Error(r.data?.error || 'Couldn’t reach the AI. Try again.');
       data = r.data;
     }
@@ -1470,7 +1503,11 @@ function viewAI() {
   const a = (ui.ai ||= { desc: '', busy: false, err: '', result: null });
   if (aiServer === null && !aiCfg.key) askServer();
   const src = aiCfg.key ? `Using your ${aiP().name} key.` : aiServer ? 'Using this site’s AI with your account. You can add your own key in Settings.' : aiServer === false ? '' : 'Checking…';
-  const gate = aiServer && !acct.email // the site's AI is for accounts; a guest signs in or brings a key
+  const gate = aiServer && acct.email && acct.verified === false // accounts confirm their email first
+    ? `<p class="small">Confirm your email to use the AI coach free. We sent a link to <b>${esc(acct.email)}</b>.</p>
+      <div class="row"><button type="button" class="btn btn--primary" data-a="verify-check">I’ve confirmed it</button><button type="button" class="btn" data-a="verify-resend">Send it again</button></div>
+      <button type="button" class="btn btn--quiet btn--block" data-a="tab" data-t="settings">Use my own key</button>`
+    : aiServer && !acct.email // the site's AI is for accounts; a guest signs in or brings a key
     ? `<p class="small">Sign in to use the AI coach free, or add your own OpenRouter, DeepSeek or OpenAI key.</p>
       <div class="row"><button type="button" class="btn btn--primary" data-a="ai-auth" data-m="signin">Sign in</button><button type="button" class="btn" data-a="ai-auth" data-m="signup">Create account</button></div>
       <button type="button" class="btn btn--quiet btn--block" data-a="tab" data-t="settings">Use my own key</button>`
@@ -1697,6 +1734,8 @@ document.addEventListener('click', (ev) => {
     case 'bonus-all': return addBonus(ui.bonus);
     case 'guest': acct.welcomed = true; saveAcct(); return tab('body');
     case 'go-auth': ui.authMode = d.m; ui.afterAuth = null; return go({ name: 'auth' });
+    case 'verify-resend': return resendVerify();
+    case 'verify-check': return refreshMe().then(() => toast(acct.verified === false ? 'Not confirmed yet. Open the link in the email, then try again.' : 'Your email is confirmed.'));
     case 'auth-mode': ui.authMode = d.m; return render();
     case 'go-password': return go({ name: 'password' });
     case 'go-delete-acct': return go({ name: 'delete-acct' });
@@ -1857,9 +1896,11 @@ async function submitAccount(f) {
   btn.disabled = true; errEl.hidden = true;
   try {
     if (f.dataset.form === 'auth') {
-      const r = await api(ui.authMode === 'signup' ? 'signup' : 'login', { method: 'POST', body: { email: fd.get('email'), password: fd.get('password') } });
-      if (!r.ok) return fail(r.data?.error || 'That didn’t work. Try again.');
-      return afterSignIn(r.data.email);
+      const up = ui.authMode === 'signup';
+      if (up && cfg?.turnstile && !ui.tsToken) return fail('Wait for the “I’m a person” check to finish, then try again.');
+      const r = await api(up ? 'signup' : 'login', { method: 'POST', body: { email: fd.get('email'), password: fd.get('password'), ...(up && ui.tsToken ? { turnstile: ui.tsToken } : {}) } });
+      if (!r.ok) { if (up && ui.tsWidget != null) { ui.tsToken = ''; window.turnstile?.reset(ui.tsWidget); } return fail(r.data?.error || 'That didn’t work. Try again.'); }
+      return afterSignIn(r.data.email, r.data.verified !== false, !!r.data.sent);
     }
     if (f.dataset.form === 'password') {
       const r = await api('password', { method: 'POST', body: { old: fd.get('old'), password: fd.get('password') } });
@@ -1945,8 +1986,14 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
 if (S.active) keepAwake(true);
 if (S.active) ui.stack = [{ tab: 'today' }];
 if (!acct.welcomed) ui.stack = [{ tab: 'body' }, { name: 'welcome' }];
+// Back from the link in the confirmation email.
+const vq = new URLSearchParams(location.search).get('verified');
+if (vq !== null) {
+  history.replaceState(null, '', location.pathname + location.hash);
+  setTimeout(() => toast(vq === '1' ? 'Email confirmed. The AI coach is ready.' : 'That link has expired or was already used. Send a new one from Settings.'), 300);
+}
 render(true);
-if (acct.email) { if (acct.dirty) syncNow(); else pull(); }
+if (acct.email) { if (acct.dirty) syncNow(); else pull(); if (acct.verified === false || vq !== null) refreshMe(); }
 if (S.plan || S.active) loadLib();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pull(); else if (acct.dirty) syncNow(); });
 syncThemeColor();
