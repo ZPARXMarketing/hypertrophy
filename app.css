@@ -2,12 +2,16 @@
    themes, the contrast levels and the reader's font and size settings apply to the whole app.
    Layout: one 760px column, sticky title bar, fixed tab bar, rest timer docked above it. */
 :root {
-  --tint: color-mix(in oklab, var(--ink) 6%, var(--surface));
-  --accent-tint: color-mix(in oklab, var(--accent) 12%, var(--surface));
   --tab-h: 64px;
   --rest-h: 0px;
 }
 body.has-rest { --rest-h: 64px; }
+/* Tints are mixed on every element, not once on :root: the reader sets the theme on <body>, so a
+   :root mix kept <html>'s palette (a light tint under dark-theme text on Body's equipment card). */
+* {
+  --tint: color-mix(in oklab, var(--ink) 6%, var(--surface));
+  --accent-tint: color-mix(in oklab, var(--accent) 12%, var(--surface));
+}
 
 html { -webkit-text-size-adjust: 100%; }
 [hidden] { display: none !important; }
