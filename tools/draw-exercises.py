@@ -229,12 +229,15 @@ def towel_curl(up):
 
 def door_row(pulled):
     an = (520, 505)
-    lean = -100 if pulled else -116
+    # Start: hanging back from the frame on straight arms. Finish: the body pivots on
+    # the heels as one plank and the chest comes up to the hands, elbows driven back
+    # and down past the ribs (bend=-1), never flared up over the shoulder.
+    lean = -96 if pulled else -116
     hip = at(an, lean, THIGH + SHIN)
     p = body(hip, lean + 2)
     p.update(leg_to(hip, an, -4))
     grip = (556, 232)
-    p.update(arm_to(p['sh'], grip, 1))
+    p.update(arm_to(p['sh'], grip, -1))
     return figure(p, f=dict(ha=shift(grip, (-4, -2))), back=post(560, -70))
 
 
