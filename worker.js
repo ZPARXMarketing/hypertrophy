@@ -6,6 +6,12 @@
 // users only, AI_DAILY_LIMIT uses per account a day. AI_PROVIDER picks one when several are set; AI_MODEL overrides the model.
 // Passwords: PBKDF2-SHA256, 100,000 iterations (the Workers maximum), 16-byte salt.
 // Sessions: random 32-byte token in an HttpOnly cookie; only its SHA-256 is stored.
+// Abuse limits (guard.js): throwaway-email domains refused, SIGNUP_IP_DAILY_LIMIT new accounts per
+// network a day, optional Cloudflare Turnstile on sign-up (TURNSTILE_SITE_KEY + TURNSTILE_SECRET),
+// optional email confirmation before the server's AI (RESEND_API_KEY + MAIL_FROM), and AI caps per
+// network (AI_IP_DAILY_LIMIT) and for everyone together (AI_GLOBAL_DAILY_LIMIT).
+// GET /api/config tells the app which of these are on; GET /api/verify?t= confirms an email;
+// POST /api/verify/resend sends the link again.
 
 const COOKIE = 'hyp_s';
 const SESSION_DAYS = 60;
@@ -14,6 +20,7 @@ const MAX_FAILS = 10, FAIL_WINDOW = 15 * 60e3;
 const MAX_DATA = 1_800_000; // bytes after gzip; D1 rows hold 2 MB
 
 import { PROVIDERS, request as aiRequest, checkBody } from './ai.js';
+import { disposable, limits, aiBlock, mailOn, verifyEmail } from './guard.js';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, pw_hash TEXT NOT NULL, pw_salt TEXT NOT NULL, pw_iter INTEGER NOT NULL, created INTEGER NOT NULL)`,
@@ -24,9 +31,18 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS attempts_email ON attempts(email, at)`,
   `CREATE TABLE IF NOT EXISTS ai_uses (who TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS ai_uses_who ON ai_uses(who, at)`,
+  `CREATE TABLE IF NOT EXISTS signups (ip TEXT NOT NULL, at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS signups_ip ON signups(ip, at)`,
+  `CREATE TABLE IF NOT EXISTS verify (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL, at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS verify_user ON verify(user_id, at)`,
 ];
+// Accounts made before email confirmation existed count as confirmed (the column's default);
+// new ones are inserted with verified = 0 when the server can send mail.
+const MIGRATE = [`ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 1`];
 let ready = null;
-const init = (db) => (ready ||= db.batch(SCHEMA.map((s) => db.prepare(s))).catch((e) => { ready = null; throw e; }));
+const init = (db) => (ready ||= db.batch(SCHEMA.map((s) => db.prepare(s)))
+  .then(() => Promise.all(MIGRATE.map((s) => db.prepare(s).run().catch(() => null)))) // fails once the column exists
+  .catch((e) => { ready = null; throw e; }));
 
 // ---------- helpers ----------
 const enc = new TextEncoder();
@@ -86,6 +102,37 @@ async function currentUser(db, req) {
   if (row.expires < Date.now()) { await db.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(hash).run(); return null; }
   return { id: row.id, email: row.email, hash };
 }
+const isVerified = async (db, id) => !!(await db.prepare('SELECT verified FROM users WHERE id = ?').bind(id).first())?.verified;
+
+// The visitor's network, hashed (raw IPs are never stored).
+const ipOf = (req) => sha256(`ip:${req.headers.get('CF-Connecting-IP') || 'local'}`);
+
+// Cloudflare Turnstile: on only when both keys are set.
+async function humanCheck(env, token, req) {
+  if (!env.TURNSTILE_SECRET || !env.TURNSTILE_SITE_KEY) return true;
+  if (!token) return false;
+  const form = new FormData();
+  form.append('secret', env.TURNSTILE_SECRET); form.append('response', String(token).slice(0, 2048));
+  const ip = req.headers.get('CF-Connecting-IP'); if (ip) form.append('remoteip', ip);
+  const r = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form }).then((x) => x.json()).catch(() => null);
+  return !!r?.success;
+}
+
+// Email a confirmation link (Resend). Returns false if the mail service refused.
+async function sendVerify(db, env, userId, email, origin) {
+  const token = b64url(crypto.getRandomValues(new Uint8Array(32))), now = Date.now();
+  await db.batch([
+    db.prepare('INSERT INTO verify (token_hash, user_id, expires, at) VALUES (?, ?, ?, ?)').bind(await sha256(token), userId, now + 2 * DAY, now),
+    db.prepare('DELETE FROM verify WHERE expires < ?').bind(now),
+  ]);
+  const m = verifyEmail(`${origin}/api/verify?t=${token}`);
+  const res = await fetch('https://api.resend.com/emails', {
+    method: 'POST', headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: env.MAIL_FROM, to: [email], ...m }),
+  }).catch(() => null);
+  if (!res?.ok) console.error('resend', res?.status, await res?.text().catch(() => ''));
+  return !!res?.ok;
+}
 
 async function tooManyFails(db, email) {
   const since = Date.now() - FAIL_WINDOW;
@@ -121,9 +168,15 @@ async function aiRoute(req, env, url, path) {
   if (!user) return err(401, 'Sign in to use this site’s AI, or add your own key in Settings → AI coach.');
   const c = checkBody(await req.json().catch(() => ({})));
   if (c.error) return err(400, c.error);
-  const limit = Math.max(1, Number(env.AI_DAILY_LIMIT) || 20), who = `user:${user.id}`;
-  const r = await db.prepare('SELECT COUNT(*) AS n FROM ai_uses WHERE who = ? AND at > ?').bind(who, Date.now() - DAY).first();
-  if (r.n >= limit) return err(429, `That’s today’s ${limit} free AI workouts. Try again tomorrow, or add your own key in Settings → AI coach.`);
+  if (mailOn(env) && !(await isVerified(db, user.id))) return json({ error: 'Confirm your email to use this site’s AI. Check your inbox for the link, or add your own key in Settings → AI coach.', unverified: true }, 403);
+  const who = `user:${user.id}`, ipWho = `ip:${await ipOf(req)}`, since = Date.now() - DAY;
+  const [u, i, a] = await db.batch([
+    db.prepare('SELECT COUNT(*) AS n FROM ai_uses WHERE who = ? AND at > ?').bind(who, since),
+    db.prepare('SELECT COUNT(*) AS n FROM ai_uses WHERE who = ? AND at > ?').bind(ipWho, since),
+    db.prepare("SELECT COUNT(*) AS n FROM ai_uses WHERE who LIKE 'user:%' AND at > ?").bind(since),
+  ]);
+  const block = aiBlock(limits(env), { user: u.results[0].n, ip: i.results[0].n, all: a.results[0].n });
+  if (block) return err(block.status, block.error);
 
   const res = await fetch(PROVIDERS[ai.provider].url, {
     method: 'POST',
@@ -135,6 +188,7 @@ async function aiRoute(req, env, url, path) {
   if (!res.ok) { console.error(ai.provider, res.status, data?.error?.message); return err(502, 'The AI service didn’t answer. Try again in a minute.'); }
   await db.batch([
     db.prepare('INSERT INTO ai_uses (who, at) VALUES (?, ?)').bind(who, Date.now()),
+    db.prepare('INSERT INTO ai_uses (who, at) VALUES (?, ?)').bind(ipWho, Date.now()),
     db.prepare('DELETE FROM ai_uses WHERE at < ?').bind(Date.now() - DAY),
   ]);
   return json(data);
@@ -147,6 +201,20 @@ async function route(req, env, url) {
   await init(db);
   const path = url.pathname.replace(/^\/api\//, ''), method = req.method;
 
+  if (path === 'config' && method === 'GET') return json({ turnstile: (env.TURNSTILE_SECRET && env.TURNSTILE_SITE_KEY) || null, verify: mailOn(env) });
+
+  // The link in the confirmation email: confirm, then open the app.
+  if (path === 'verify' && method === 'GET') {
+    const t = url.searchParams.get('t') || '';
+    const row = /^[A-Za-z0-9_-]{20,}$/.test(t) && await db.prepare('SELECT user_id, expires FROM verify WHERE token_hash = ?').bind(await sha256(t)).first();
+    const ok = !!row && row.expires > Date.now();
+    if (ok) await db.batch([
+      db.prepare('UPDATE users SET verified = 1 WHERE id = ?').bind(row.user_id),
+      db.prepare('DELETE FROM verify WHERE user_id = ?').bind(row.user_id),
+    ]);
+    return new Response(null, { status: 303, headers: { Location: `/?verified=${ok ? 1 : 0}`, 'Cache-Control': 'no-store' } });
+  }
+
   // Writes must come from this site as JSON (blocks cross-site form posts).
   if (method !== 'GET') {
     const origin = req.headers.get('Origin');
@@ -158,13 +226,26 @@ async function route(req, env, url) {
   if (path === 'signup' && method === 'POST') {
     const c = checkCreds(body);
     if (c.error) return err(400, c.error);
+    if (disposable(c.email)) return err(400, 'Use a permanent email address, not a throwaway inbox.');
+    if (!(await humanCheck(env, body?.turnstile, req))) return err(400, 'Couldn’t check you’re a person. Try again.');
+    const ip = await ipOf(req), lim = limits(env).signupsPerIp;
+    if (lim) {
+      const n = await db.prepare('SELECT COUNT(*) AS n FROM signups WHERE ip = ? AND at > ?').bind(ip, Date.now() - DAY).first();
+      if (n.n >= lim) return err(429, 'Too many new accounts from this network today. Try again tomorrow.');
+    }
     if (await db.prepare('SELECT 1 FROM users WHERE email = ?').bind(c.email).first()) return err(409, 'An account with that email already exists. Sign in instead.');
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const r = await db.prepare('INSERT INTO users (email, pw_hash, pw_salt, pw_iter, created) VALUES (?, ?, ?, ?, ?)')
-      .bind(c.email, await pbkdf2(c.password, salt), b64(salt), ITER, Date.now()).run()
+    const salt = crypto.getRandomValues(new Uint8Array(16)), mail = mailOn(env);
+    const r = await db.prepare('INSERT INTO users (email, pw_hash, pw_salt, pw_iter, created, verified) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(c.email, await pbkdf2(c.password, salt), b64(salt), ITER, Date.now(), mail ? 0 : 1).run()
       .catch(() => null); // two sign-ups for one email at once: the unique index stops the second
     if (!r) return err(409, 'An account with that email already exists. Sign in instead.');
-    return json({ email: c.email }, 201, { 'Set-Cookie': await newSession(db, r.meta.last_row_id) });
+    await db.batch([
+      db.prepare('INSERT INTO signups (ip, at) VALUES (?, ?)').bind(ip, Date.now()),
+      db.prepare('DELETE FROM signups WHERE at < ?').bind(Date.now() - DAY),
+    ]);
+    const id = r.meta.last_row_id;
+    const sent = mail ? await sendVerify(db, env, id, c.email, url.origin) : false;
+    return json({ email: c.email, verified: !mail, sent }, 201, { 'Set-Cookie': await newSession(db, id) });
   }
 
   if (path === 'login' && method === 'POST') {
@@ -181,7 +262,7 @@ async function route(req, env, url) {
       return err(401, 'That email and password don’t match.');
     }
     await db.prepare('DELETE FROM attempts WHERE email = ?').bind(email).run();
-    return json({ email }, 200, { 'Set-Cookie': await newSession(db, u.id) });
+    return json({ email, verified: !mailOn(env) || await isVerified(db, u.id) }, 200, { 'Set-Cookie': await newSession(db, u.id) });
   }
 
   const user = await currentUser(db, req);
@@ -191,7 +272,15 @@ async function route(req, env, url) {
   }
   if (!user) return err(401, 'Signed out.');
 
-  if (path === 'me' && method === 'GET') return json({ email: user.email });
+  if (path === 'me' && method === 'GET') return json({ email: user.email, verified: !mailOn(env) || await isVerified(db, user.id) });
+
+  if (path === 'verify/resend' && method === 'POST') {
+    if (!mailOn(env) || await isVerified(db, user.id)) return json({ ok: true, verified: true });
+    const n = await db.prepare('SELECT COUNT(*) AS n FROM verify WHERE user_id = ? AND at > ?').bind(user.id, Date.now() - 3600e3).first();
+    if (n.n >= limits(env).resendsPerHour) return err(429, 'We’ve sent a few already. Check your spam folder, or try again in an hour.');
+    if (!(await sendVerify(db, env, user.id, user.email, url.origin))) return err(502, 'Couldn’t send the email. Try again in a minute.');
+    return json({ ok: true });
+  }
 
   if (path === 'data' && method === 'GET') {
     const row = await db.prepare('SELECT rev, body FROM data WHERE user_id = ?').bind(user.id).first();
@@ -232,6 +321,7 @@ async function route(req, env, url) {
     await db.batch([
       db.prepare('DELETE FROM data WHERE user_id = ?').bind(user.id),
       db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+      db.prepare('DELETE FROM verify WHERE user_id = ?').bind(user.id),
       db.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
     ]);
     return json({ ok: true }, 200, { 'Set-Cookie': cookie('', 0) });

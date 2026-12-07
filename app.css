@@ -511,3 +511,4 @@ body.is-welcome #app { padding-bottom: 32px; }
 .sched-open:active { background: color-mix(in oklab, var(--accent) 12%, var(--surface)); }
 .log-seg { padding-top: 12px; }
 .log-seg + main { padding-top: 12px; }
+.ts-box { min-height: 65px; }
