@@ -4,7 +4,7 @@ A workout logger built to make progressive overload automatic, with an AI coach 
 
 ## What it does
 
-- **AI coach.** Describe what you want ("3 days a week, full gym, bad left shoulder") and the AI builds a single workout or a weekly plan. It only picks exercises from the app's library that your equipment allows, so every pick has photos, muscles and automatic progression. Start it now, save it as sessions, or make it your plan. Runs on DeepSeek through OpenRouter by default (DeepSeek's own API and OpenAI are the other choices). Uses your own key (Settings → AI coach) if you add one; otherwise, once signed in, the server's key if the site has one.
+- **AI coach.** Describe what you want ("3 days a week, full gym, bad left shoulder") and the AI builds a single workout or a weekly plan. It only picks exercises from the app's library that your equipment allows, so every pick has photos, muscles and automatic progression. Start it now, save it as sessions, or make it your plan. Runs on DeepSeek through OpenRouter by default (DeepSeek's own API and OpenAI are the other choices). The site owner's account uses the server's key; everyone else adds their own (Settings → AI coach).
 - **One button to start.** Today leads with what to train next (the plan's session or the next routine) and a big Start button. Other routines sit under "Other workouts".
 - **How to do it, as you lift.** Each exercise in a workout shows its start and finish photos, alternating to show the movement, with its steps one tap away. Settings can turn it off.
 - **Focus mode.** One exercise and one set at a time: big weight and rep steppers, optional "reps left in the tank", then Log set. The rest timer starts and the next exercise comes up when one is done. "List" in the header switches to every set at once (and back); Settings turns it off.
@@ -47,13 +47,16 @@ Everything is stored in `localStorage` on the device (key `hypertrophy.v1`). Sig
 `ai.js` builds the request and checks the reply; app.js and worker.js share it. Providers: **OpenRouter** (default, `deepseek/deepseek-v4.1-flash`, strict JSON schema), **DeepSeek** direct (`deepseek-chat`, JSON mode with the shape in the prompt) and **OpenAI** (`gpt-4.1-mini`, strict JSON schema). All use the Chat Completions format and accept calls straight from the browser.
 
 - **Your own key:** Settings → AI coach. It's kept in this browser only (`localStorage` key `hypertrophy.ai`), never synced, exported or sent to the app's server; the browser calls the provider directly. Signing out removes it.
-- **The server's key:** set a Worker secret and every signed-in user without a key of their own can use the AI coach, capped per account per day (counted in D1). Guests are asked to sign in or add their own key:
+- **The server's key:** for the owner's account only. Set the key and the owner's sign-in email as Worker secrets; that account then uses the AI coach with no key on the device. Every other account (and every guest) must add its own key:
 
 ```bash
 npx wrangler secret put OPENROUTER_API_KEY
+npx wrangler secret put OWNER_EMAIL   # the owner's sign-in email; several may be listed, comma-separated
 ```
 
-Or `DEEPSEEK_API_KEY` / `OPENAI_API_KEY`. With several set, the first of OpenRouter, DeepSeek, OpenAI is used unless `AI_PROVIDER` names one. Optional variables: `AI_MODEL` (the provider's model, defaults above) and `AI_DAILY_LIMIT` (default 20 per account a day). Without a server key, the AI coach asks visitors to add their own.
+Or `DEEPSEEK_API_KEY` / `OPENAI_API_KEY`. With several set, the first of OpenRouter, DeepSeek, OpenAI is used unless `AI_PROVIDER` names one. Optional: `AI_MODEL` (the provider's model, defaults above). Without `OWNER_EMAIL` nobody can use the server's key.
+
+The default model (DeepSeek V4.1 Flash) thinks before it answers unless told not to; the request turns that off (`reasoning: { enabled: false }`), since the thinking could use up the reply cap and leave the answer empty.
 
 ## Run your own copy
 

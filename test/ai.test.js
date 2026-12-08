@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { candidates, request, parse, replyText, checkBody, SCHEMA, MAX_CANDIDATES, PROVIDERS } from '../ai.js';
+import { candidates, request, parse, replyText, checkBody, isOwner, SCHEMA, MAX_CANDIDATES, MAX_TOKENS, PROVIDERS } from '../ai.js';
 
 const LIB = JSON.parse(readFileSync(new URL('../library.json', import.meta.url)));
 
@@ -21,7 +21,9 @@ test('OpenRouter running DeepSeek is the default, with strict structured output'
   const body = request(IN, LIST);
   assert.equal(body.model, 'deepseek/deepseek-v4.1-flash');
   assert.equal(body.response_format.json_schema.strict, true);
-  assert.equal(body.max_tokens, 3000);
+  assert.equal(body.max_tokens, MAX_TOKENS);
+  assert.deepEqual(body.reasoning, { enabled: false });
+  assert.deepEqual(body.provider, { require_parameters: true });
 });
 
 test('DeepSeek direct: JSON mode with the shape spelled out in the prompt', () => {
@@ -41,7 +43,8 @@ test('OpenAI uses strict structured output; a model can be named', () => {
   assert.equal(body.response_format.json_schema.strict, true);
   assert.equal(request(IN, LIST, { provider: 'openai' }).model, PROVIDERS.openai.model);
   assert.equal(request(IN, LIST, { provider: 'nope' }).model, PROVIDERS.openrouter.model);
-  assert.equal(body.max_completion_tokens, 3000);
+  assert.equal(body.max_completion_tokens, MAX_TOKENS);
+  assert.equal(body.reasoning, undefined);
 });
 
 test('every object in the schema is strict (all fields required, none extra)', () => {
@@ -79,6 +82,9 @@ test('replyText reads the message or explains a refusal', () => {
   assert.equal(replyText({ choices: [{ message: { content: '{}' } }] }), '{}');
   assert.throws(() => replyText({ choices: [{ message: { refusal: 'no' } }] }), /declined/);
   assert.throws(() => replyText({}), /nothing/);
+  assert.equal(replyText({ choices: [{ message: { content: [{ type: 'text', text: '{"a"' }, { type: 'text', text: ':1}' }] } }] }), '{"a":1}');
+  assert.throws(() => replyText({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }), /ran out of room/);
+  assert.throws(() => replyText({ choices: [{ message: { content: '  ' } }] }), /nothing/);
 });
 
 test('checkBody validates what the server will spend its key on', () => {
@@ -87,4 +93,13 @@ test('checkBody validates what the server will spend its key on', () => {
   const c = checkBody({ description: 'leg day', unit: 'kg', candidates: [['a', 'A', 'quads'], ['bad']] });
   assert.equal(c.list.length, 1);
   assert.equal(c.input.unit, 'kg');
+});
+
+test('only the owner email may use the server key', () => {
+  assert.equal(isOwner('Me@Example.com', 'me@example.com'), true);
+  assert.equal(isOwner('b@x.co', 'a@x.co, b@x.co'), true);
+  assert.equal(isOwner('c@x.co', 'a@x.co,b@x.co'), false);
+  assert.equal(isOwner('me@example.com', ''), false);
+  assert.equal(isOwner('me@example.com', undefined), false);
+  assert.equal(isOwner('', 'me@example.com'), false);
 });

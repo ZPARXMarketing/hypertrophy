@@ -87,6 +87,9 @@ export const EXAMPLE = {
   sessions: [{ name: 'Upper A', note: 'One short cue.', items: [{ id: 'exact id from the list', sets: 3 }] }],
 };
 
+// The reply-length cap. Generous, so a reasoning model that thinks first still has room for the JSON.
+export const MAX_TOKENS = 8000;
+
 // The Chat Completions body for a provider, set up so the reply is always parseable JSON.
 export function request(input, list, { provider = DEFAULT_PROVIDER, model = '' } = {}) {
   const p = providerOf(provider);
@@ -94,21 +97,32 @@ export function request(input, list, { provider = DEFAULT_PROVIDER, model = '' }
   const body = { model: clean(model, 80) || p.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };
   if (p.json === 'schema') {
     body.response_format = { type: 'json_schema', json_schema: { name: 'workout', strict: true, schema: SCHEMA } };
-    body[p.tokens] = 3000;
   } else {
     body.messages[0].content += `\nReply with one JSON object only, exactly this shape (days: 0=Sun..6=Sat, empty with weeks 0 for a one-off workout):\n${JSON.stringify(EXAMPLE)}`;
     body.response_format = { type: 'json_object' };
-    body[p.tokens] = 3000;
+  }
+  body[p.tokens] = MAX_TOKENS;
+  if (p === PROVIDERS.openrouter) {
+    // DeepSeek V4.x thinks before it answers by default; the thinking used up the reply cap and left the
+    // answer empty ("The AI sent back nothing"). Picking from a list needs no thinking, so turn it off for
+    // the default model (a custom model is left as its owner set it), and only route to hosts that honour
+    // the JSON format.
+    if (body.model === p.model) body.reasoning = { enabled: false };
+    body.provider = { require_parameters: true };
   }
   return body;
 }
 
 // Pull the model's text out of a Chat Completions response, or say why there isn't any.
 export function replyText(res) {
-  const m = res?.choices?.[0]?.message;
+  const c = res?.choices?.[0], m = c?.message;
   if (m?.refusal) throw new Error('The AI declined that request. Try describing it differently.');
-  if (typeof m?.content !== 'string' || !m.content) throw new Error('The AI sent back nothing. Try again.');
-  return m.content;
+  const text = typeof m?.content === 'string' ? m.content
+    : Array.isArray(m?.content) ? m.content.map((x) => (typeof x === 'string' ? x : x?.text || '')).join('') : '';
+  if (text.trim()) return text;
+  if (c?.finish_reason === 'length') throw new Error('The AI ran out of room before it finished. Try again, or ask for fewer days.');
+  if (c?.finish_reason === 'content_filter') throw new Error('The AI declined that request. Try describing it differently.');
+  throw new Error('The AI sent back nothing. Try again.');
 }
 
 // Turn the model's JSON into something the app can save, keeping only known exercises.
@@ -136,6 +150,13 @@ export function parse(text, validIds) {
     days, weeks: days.length ? Math.max(4, Math.min(16, weeks || 8)) : 0,
     sessions, dropped,
   };
+}
+
+// Whether a signed-in email may use the server's key: only the owner's (Worker secret OWNER_EMAIL;
+// several may be listed, separated by commas or spaces). Unset means nobody can.
+export function isOwner(email, ownerVar) {
+  const e = String(email || '').trim().toLowerCase();
+  return !!e && String(ownerVar || '').toLowerCase().split(/[\s,]+/).filter(Boolean).includes(e);
 }
 
 // The request body /api/ai/workout accepts. Checked on the server before any key is spent.

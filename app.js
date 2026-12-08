@@ -96,7 +96,7 @@ function normalise(d) { const f = fresh(); return { ...f, ...d, settings: { ...f
 
 // Signed in: whatever this browser holds (guest data included) is merged into the account.
 async function afterSignIn(email) {
-  acct = { ...acct, email, rev: 0, dirty: true, welcomed: true, force: false };
+  acct = { ...acct, email, rev: 0, dirty: true, welcomed: true, force: false }; aiServer = null;
   const r = await api('data').catch(() => null);
   if (r?.ok && r.data.data) { S = normalise(merge(S, r.data.data)); acct.rev = r.data.rev; }
   save({ sync: false }); saveAcct();
@@ -1465,7 +1465,7 @@ function viewExEdit(id, target) {
 // ---------- AI coach ----------
 // Describe a workout in words; the AI picks from exercises the app knows and your equipment allows.
 // Your own key (Settings: OpenRouter, running DeepSeek, by default; or DeepSeek or OpenAI) goes from this device straight to that
-// provider and is never synced or exported. Without one, signed-in users use the server's key if the site has one.
+// provider and is never synced or exported. The owner's account (signed in) uses the server's key instead and needs none.
 const AIKEY = 'hypertrophy.ai';
 const AI_BLANK = { provider: DEFAULT_PROVIDER, key: '', model: '' };
 let aiCfg = (() => {
@@ -1477,9 +1477,10 @@ let aiCfg = (() => {
 })();
 const aiP = () => providerOf(aiCfg.provider);
 const saveAi = () => { try { localStorage.setItem(AIKEY, JSON.stringify(aiCfg)); } catch { /* storage blocked */ } };
-let aiServer = null; // null: not asked yet; true/false: whether this site has a key
-const askServer = () => api('ai').then((r) => { aiServer = !!r.data?.server; render(); }).catch(() => { aiServer = false; render(); });
-const aiReady = () => !!aiCfg.key || (aiServer === true && !!acct.email);
+let aiServer = null; // null: not asked yet; else { mine }: whether this account uses the site's key (the owner's only)
+const askServer = () => { aiServer = { mine: false, asking: true }; api('ai').then((r) => { aiServer = { mine: !!r.data?.mine }; render(); }).catch(() => { aiServer = { mine: false }; render(); }); };
+const aiMine = () => !!aiServer?.mine && !!acct.email;
+const aiReady = () => aiMine() || !!aiCfg.key;
 const AI_IDEAS = [
   '45 minutes, chest and back, I have dumbbells and a bench',
   '3 days a week to build muscle, full gym, bad left shoulder',
@@ -1498,13 +1499,14 @@ async function aiMake(desc) {
     const list = candidates(LIB, eq, S.exercises.filter((e) => e.kind === 'cardio'));
     const input = { description: desc, equipName: eq.map((e) => EQUIP_NAME[e]).filter(Boolean).join(', '), unit: unit(), intensity: S.settings.intensity };
     let data;
-    if (aiCfg.key) {
+    if (!aiMine() && aiCfg.key) {
       const res = await fetch(aiP().url, { method: 'POST', headers: { Authorization: `Bearer ${aiCfg.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify(aiRequest(input, list, aiCfg)) });
       data = await res.json().catch(() => null);
       if (!res.ok) throw new Error(res.status === 401 ? `${aiP().name} didn’t accept your key. Check it in Settings → AI coach.` : res.status === 402 ? `Your ${aiP().name} account is out of credit.` : `${aiP().name} said: ${data?.error?.message || `error ${res.status}`}`);
     } else {
       const r = await api('ai/workout', { method: 'POST', body: { ...input, candidates: list } });
-      if (r.status === 401) { if (acct.email) signedOut(); throw new Error('Sign in to use this site’s AI, or add your own key in Settings → AI coach.'); }
+      if (r.status === 401) { if (acct.email) signedOut(); throw new Error('Signed out. Sign in again, or add your own key in Settings → AI coach.'); }
+      if (r.status === 403) { aiServer = { mine: false }; throw new Error(r.data?.error || 'Add your own key in Settings → AI coach.'); }
       if (!r.ok) throw new Error(r.data?.error || 'Couldn’t reach the AI. Try again.');
       data = r.data;
     }
@@ -1556,13 +1558,9 @@ function aiResult(res) {
 
 function viewAI() {
   const a = (ui.ai ||= { desc: '', busy: false, err: '', result: null });
-  if (aiServer === null && !aiCfg.key) askServer();
-  const src = aiCfg.key ? `Using your ${aiP().name} key.` : aiServer ? 'Using this site’s AI with your account. You can add your own key in Settings.' : aiServer === false ? '' : 'Checking…';
-  const gate = aiServer && !acct.email // the site's AI is for accounts; a guest signs in or brings a key
-    ? `<p class="small">Sign in to use the AI coach free, or add your own OpenRouter, DeepSeek or OpenAI key.</p>
-      <div class="row"><button type="button" class="btn btn--primary" data-a="ai-auth" data-m="signin">Sign in</button><button type="button" class="btn" data-a="ai-auth" data-m="signup">Create account</button></div>
-      <button type="button" class="btn btn--quiet btn--block" data-a="tab" data-t="settings">Use my own key</button>`
-    : `<p class="small">This site has no AI key. Add your own OpenRouter, DeepSeek or OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Add a key in Settings</button>`;
+  if (aiServer === null && acct.email) askServer();
+  const src = aiMine() ? 'Using this site’s AI key with your account.' : aiCfg.key ? `Using your ${aiP().name} key.` : '';
+  const gate = `<p class="small">Add your own OpenRouter, DeepSeek or OpenAI key to use the AI coach.</p><button type="button" class="btn btn--primary btn--block" data-a="tab" data-t="settings">Use my own key</button>${acct.email ? '' : '<button type="button" class="btn btn--quiet btn--block" data-a="ai-auth" data-m="signin">Sign in</button>'}`;
   return `${header('AI coach', { backBtn: true })}
   <main class="wrap stack">
     <form class="card stack-s" data-form="ai">
@@ -1570,7 +1568,7 @@ function viewAI() {
         <textarea class="in" name="desc" id="ai-desc" rows="4" maxlength="${MAX_DESC}" placeholder="Goal, time, days a week, injuries, what you like or hate…" ${a.busy ? 'disabled' : ''}>${esc(a.desc)}</textarea></label>
       ${a.desc ? '' : `<div class="row">${AI_IDEAS.map((t, i) => `<button type="button" class="chip chip--btn" data-a="ai-idea" data-i="${i}">${esc(t)}</button>`).join('')}</div>`}
       <p class="muted small">It picks only exercises in the app that your equipment allows (${esc(equipLabel(equip()))}). <button type="button" class="btn btn--quiet" data-a="go-equip">Change</button></p>
-      ${aiReady() || aiServer === null ? `<button class="btn btn--primary btn--block btn--big" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Building your workout…' : 'Build it'}</button><p class="muted small center">${esc(src)}</p>` : gate}
+      ${aiReady() || aiServer?.asking ? `<button class="btn btn--primary btn--block btn--big" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Building your workout…' : 'Build it'}</button><p class="muted small center">${esc(src)}</p>` : gate}
       ${a.err ? `<p class="small danger" role="alert">${esc(a.err)}</p>` : ''}
     </form>
     ${a.result ? aiResult(a.result) : ''}
@@ -1578,10 +1576,13 @@ function viewAI() {
 }
 
 function aiSettings() {
-  if (aiServer === null) askServer();
+  if (aiServer === null && acct.email) askServer();
   const p = aiP();
+  if (aiMine()) return `<section class="card stack-s" id="ai-settings"><h2 class="h-sec">AI coach</h2>
+    <p class="muted small">Your account uses this site’s AI key, so you don’t need one on this device.</p>
+    <div class="row">${aiCfg.key ? '<button class="btn btn--quiet danger" data-a="ai-forget">Remove the key saved here</button>' : ''}<button class="btn" data-a="go-ai">Open AI coach</button></div></section>`;
   return `<section class="card stack-s" id="ai-settings"><h2 class="h-sec">AI coach</h2>
-    <p class="muted small">Describe a workout and the AI builds it. ${aiServer ? (acct.email ? 'You’re signed in, so this site’s AI is yours to use and a key is optional.' : 'Sign in to use this site’s AI, or add your own API key.') : 'Add an API key to use it.'} Your key stays on this device: it isn’t synced, backed up or sent to this site’s server, only to ${esc(p.name)}.</p>
+    <p class="muted small">Describe a workout and the AI builds it. Use my own key: add an API key below. It stays on this device: it isn’t synced, backed up or sent to this site’s server, only to ${esc(p.name)}.</p>
     <div class="field"><span>Provider</span><div class="seg seg--wrap" role="group" aria-label="AI provider">${Object.entries(PROVIDERS).map(([id, x]) => `<button class="seg__b ${aiCfg.provider === id ? 'is-on' : ''}" aria-pressed="${aiCfg.provider === id}" data-a="ai-provider" data-v="${id}">${esc(x.name)}</button>`).join('')}</div>
       <span class="muted small">${aiCfg.provider === DEFAULT_PROVIDER ? 'Default: DeepSeek through OpenRouter. ' : ''}Get a key at ${esc(p.keys)}. Switching provider removes the saved key.</span></div>
     <label class="field"><span>${esc(p.name)} API key</span><input class="in" type="password" autocomplete="off" spellcheck="false" data-f="ai-key" id="ai-key" placeholder="${aiCfg.key ? '•••• saved' : 'sk-…'}" value=""></label>
@@ -1979,7 +1980,7 @@ async function signOut() {
   if (acct.dirty) await syncNow();
   if (acct.dirty) return toast('Couldn’t save your latest changes. Connect to the internet, then sign out.');
   await api('logout', { method: 'POST', body: {} }).catch(() => {});
-  acct = { email: null, rev: 0, dirty: false, syncedAt: 0, welcomed: false, force: false }; saveAcct();
+  acct = { email: null, rev: 0, dirty: false, syncedAt: 0, welcomed: false, force: false }; saveAcct(); aiServer = null;
   S = fresh(); save({ sync: false }); ui.prevHeat = null; ui.ai = null;
   aiCfg = { ...AI_BLANK }; saveAi(); // a shared device shouldn't keep the last person's key
   ui.stack = [{ tab: 'body' }, { name: 'welcome' }]; render(true);

@@ -2,8 +2,9 @@
 // Routes (all JSON): POST /api/signup, POST /api/login, POST /api/logout, GET /api/me,
 // GET /api/data, PUT /api/data, POST /api/password, DELETE /api/account.
 // AI: GET /api/ai says whether this server has a key; POST /api/ai/workout makes a workout with the
-// server's key (Worker secret OPENROUTER_API_KEY, DEEPSEEK_API_KEY or OPENAI_API_KEY), for signed-in
-// users only, AI_DAILY_LIMIT uses per account a day. AI_PROVIDER picks one when several are set; AI_MODEL overrides the model.
+// server's key (Worker secret OPENROUTER_API_KEY, DEEPSEEK_API_KEY or OPENAI_API_KEY), for the owner's
+// account only (Worker secret OWNER_EMAIL). Everyone else uses their own key from their browser.
+// AI_PROVIDER picks one when several are set; AI_MODEL overrides the model.
 // Passwords: PBKDF2-SHA256, 100,000 iterations (the Workers maximum), 16-byte salt.
 // Sessions: random 32-byte token in an HttpOnly cookie; only its SHA-256 is stored.
 
@@ -13,7 +14,7 @@ const ITER = 100000;
 const MAX_FAILS = 10, FAIL_WINDOW = 15 * 60e3;
 const MAX_DATA = 1_800_000; // bytes after gzip; D1 rows hold 2 MB
 
-import { PROVIDERS, request as aiRequest, checkBody } from './ai.js';
+import { PROVIDERS, request as aiRequest, checkBody, isOwner } from './ai.js';
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, pw_hash TEXT NOT NULL, pw_salt TEXT NOT NULL, pw_iter INTEGER NOT NULL, created INTEGER NOT NULL)`,
@@ -94,18 +95,27 @@ async function tooManyFails(db, email) {
 }
 
 // ---------- AI ----------
-// The server's key is used only when the visitor has none of their own (theirs goes from the
-// browser straight to the provider and never reaches this server).
-const DAY = 86400e3;
+// The server's key is the owner's alone: only the account whose email is in OWNER_EMAIL may use it.
+// Everyone else adds their own key, which goes from the browser straight to the provider and never
+// reaches this server.
 const KEY_VAR = { openrouter: 'OPENROUTER_API_KEY', deepseek: 'DEEPSEEK_API_KEY', openai: 'OPENAI_API_KEY' };
 function serverAi(env) {
   const want = env.AI_PROVIDER in PROVIDERS ? [env.AI_PROVIDER] : ['openrouter', 'deepseek', 'openai'];
   const provider = want.find((p) => env[KEY_VAR[p]]);
   return provider ? { provider, key: env[KEY_VAR[provider]], model: env.AI_MODEL || (provider === 'openai' && env.OPENAI_MODEL) || '' } : null;
 }
+async function aiUser(env, req) {
+  if (!env.DB) return null;
+  await init(env.DB);
+  return currentUser(env.DB, req);
+}
 async function aiRoute(req, env, url, path) {
   const ai = serverAi(env), key = ai?.key;
-  if (path === 'ai' && req.method === 'GET') return json({ server: !!key, provider: ai?.provider || null });
+  // mine: this visitor is signed in as the owner, so the app uses the server's key for them.
+  if (path === 'ai' && req.method === 'GET') {
+    const user = key ? await aiUser(env, req) : null;
+    return json({ mine: !!user && isOwner(user.email, env.OWNER_EMAIL), signedIn: !!user });
+  }
   if (path !== 'ai/workout' || req.method !== 'POST') return err(404, 'Not found.');
   const origin = req.headers.get('Origin');
   if (origin && origin !== url.origin) return err(403, 'Wrong origin.');
@@ -113,17 +123,11 @@ async function aiRoute(req, env, url, path) {
   if (!key) return err(503, 'This server has no AI key. Add your own key in Settings → AI coach.');
   if (Number(req.headers.get('Content-Length') || 0) > 100_000) return err(413, 'Too much to send.');
 
-  // The server's key is for signed-in users only, capped per account a day. Needs the D1 database.
-  const db = env.DB;
-  if (!db) return err(503, 'Accounts aren’t set up on this server, so its AI can’t be used. Add your own key in Settings → AI coach.');
-  await init(db);
-  const user = await currentUser(db, req);
-  if (!user) return err(401, 'Sign in to use this site’s AI, or add your own key in Settings → AI coach.');
+  const user = await aiUser(env, req);
+  if (!user) return err(401, 'Sign in, or add your own key in Settings → AI coach.');
+  if (!isOwner(user.email, env.OWNER_EMAIL)) return err(403, 'This site’s AI key is the owner’s only. Add your own key in Settings → AI coach.');
   const c = checkBody(await req.json().catch(() => ({})));
   if (c.error) return err(400, c.error);
-  const limit = Math.max(1, Number(env.AI_DAILY_LIMIT) || 20), who = `user:${user.id}`;
-  const r = await db.prepare('SELECT COUNT(*) AS n FROM ai_uses WHERE who = ? AND at > ?').bind(who, Date.now() - DAY).first();
-  if (r.n >= limit) return err(429, `That’s today’s ${limit} free AI workouts. Try again tomorrow, or add your own key in Settings → AI coach.`);
 
   const res = await fetch(PROVIDERS[ai.provider].url, {
     method: 'POST',
@@ -132,11 +136,9 @@ async function aiRoute(req, env, url, path) {
     body: JSON.stringify(aiRequest(c.input, c.list, ai)),
   });
   const data = await res.json().catch(() => null);
-  if (!res.ok) { console.error(ai.provider, res.status, data?.error?.message); return err(502, 'The AI service didn’t answer. Try again in a minute.'); }
-  await db.batch([
-    db.prepare('INSERT INTO ai_uses (who, at) VALUES (?, ?)').bind(who, Date.now()),
-    db.prepare('DELETE FROM ai_uses WHERE at < ?').bind(Date.now() - DAY),
-  ]);
+  if (!res.ok) { console.error(ai.provider, res.status, data?.error?.message); return err(502, `The AI service said: ${data?.error?.message || `error ${res.status}`}`.slice(0, 300)); }
+  const ch = data?.choices?.[0];
+  if (!ch?.message?.content) console.error(ai.provider, 'empty reply', ch?.finish_reason, data?.model, JSON.stringify(data?.usage || {}));
   return json(data);
 }
 
