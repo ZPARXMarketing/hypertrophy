@@ -197,3 +197,52 @@ export function warmups(work, unit = 'lb', bar = BAR[unit]) {
   }
   return out;
 }
+
+// ---------- quick sets ----------
+// "Do it now": log a set of any exercise without starting a workout. In a live workout the set goes
+// into it. Otherwise it goes into a finished "Quick sets" session, so history, progress and the body
+// map pick it up at once. Sets within QUICK_GAP of the last one join the same session; a later burst
+// starts a new one, so the body map times each burst on its own.
+export const QUICK_GAP = 2 * 3600e3;
+
+export function addQuickSet(state, exId, item, { now = Date.now(), id, gap = QUICK_GAP } = {}) {
+  const iso = new Date(now).toISOString();
+  let session = state.active, created = false;
+  if (!session) {
+    session = state.sessions.filter((s) => s.quick && now - new Date(s.end || s.date).getTime() < gap && new Date(s.date).getTime() <= now)
+      .sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+    if (!session) {
+      session = { id: id(), name: 'Quick sets', quick: true, routineId: null, date: iso, end: iso, note: '', entries: [] };
+      state.sessions.push(session); created = true;
+    }
+    session.end = iso;
+  }
+  const cardio = !!item.cardio;
+  let entry = [...session.entries].reverse().find((e) => e.exId === exId && !e.slot && (cardio ? e.cardio && !e.cardio.done : !!e.sets));
+  const newEntry = !entry;
+  if (cardio) {
+    if (!entry) { entry = { id: id(), exId, cardio: {} }; session.entries.push(entry); }
+    entry.cardio = { hr: null, ...entry.cardio, ...item.cardio, done: true };
+    return { session, entry, idx: -1, filled: false, created, newEntry };
+  }
+  if (!entry) { entry = { id: id(), exId, sets: [] }; session.entries.push(entry); }
+  const set = { w: item.w, r: item.r, rir: item.rir ?? null, done: true, t: now };
+  let idx = entry.sets.findIndex((s) => !s.done);
+  const filled = idx >= 0;
+  if (filled) Object.assign(entry.sets[idx], set);
+  else idx = entry.sets.push(set) - 1;
+  return { session, entry, idx, filled, created, newEntry };
+}
+
+// Take back the set addQuickSet just logged. Returns the id of a session it emptied and removed.
+export function undoQuickSet(state, r) {
+  const session = state.active?.id === r.session.id ? state.active : state.sessions.find((s) => s.id === r.session.id);
+  const entry = session?.entries.find((e) => e.id === r.entry.id);
+  if (!entry) return null;
+  if (entry.cardio) entry.cardio.done = false;
+  else if (r.filled) { const s = entry.sets[r.idx]; if (s) { s.done = false; delete s.t; } }
+  else entry.sets.splice(r.idx, 1);
+  if (r.newEntry && (entry.cardio || !entry.sets.length)) session.entries = session.entries.filter((e) => e !== entry);
+  if (session.quick && !session.entries.length) { state.sessions = state.sessions.filter((s) => s !== session); return session.id; }
+  return null;
+}

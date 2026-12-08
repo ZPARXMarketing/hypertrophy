@@ -515,3 +515,5 @@ body.is-welcome #app { padding-bottom: 32px; }
 .sched-open:active { background: color-mix(in oklab, var(--accent) 12%, var(--surface)); }
 .log-seg { padding-top: 12px; }
 .log-seg + main { padding-top: 12px; }
+.exrow__log { align-self: center; min-width: var(--target-min); }
+.sheet__card.quick { max-height: calc(100dvh - 32px); overflow: auto; }

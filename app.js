@@ -2,6 +2,7 @@ import { EXERCISES, ROUTINES } from './data.js';
 import {
   e1rm, score, workingSets, bestE1rm, volume, exerciseHistory, suggest, suggestCardio,
   compare, findPRs, trend, weekStart, localDate, weekStats, bodyTrend, needsDeload, daysBetween, plates, warmups, BAR, round,
+  addQuickSet, undoQuickSet, QUICK_GAP,
 } from './logic.js';
 import {
   REGIONS, REGION, UNTRACKED_BY_DEFAULT, STARTER_LIB, hitsOf, EQUIPMENT, EQUIP_NAME, PRESETS, equipLabel, exercisesFor,
@@ -492,6 +493,7 @@ function viewMuscle(id) {
   const row = (x) => `<li class="exrow"><button class="card exrow__main" data-a="lib" data-id="${esc(x.id)}">
       ${x.img ? `<img class="thumb" crossorigin="anonymous" loading="lazy" decoding="async" src="${img(x, 0)}" alt="">` : `<span class="thumb thumb--fig">${figure(['traps', 'lats', 'lowerback', 'glutes', 'hamstrings', 'triceps'].includes(x.p[0]) ? 'back' : 'front', { hits: x })}</span>`}
       <span class="exrow__txt"><b>${esc(x.n)}</b><span class="muted small">${esc(EQUIP_NAME[x.e])} · ${LEVEL[x.l]}</span></span></button>
+    ${ui.fillSlot ? '' : `<button class="btn exrow__log" data-a="qlog-lib" data-id="${esc(x.id)}" aria-label="Do ${esc(x.n)} now and log a set">Log</button>`}
     <button class="btn btn--sq exrow__add" data-a="quick-add" data-id="${esc(x.id)}" aria-label="Add ${esc(x.n)} to ${esc(buildR()?.name || 'a workout or session')}">+</button></li>`;
   return `${header(esc(r.name), { backBtn: true })}
   <main class="wrap stack">
@@ -549,6 +551,7 @@ function viewLib(id) {
     ${buildBar()}
     ${x.img ? flip(x)
       : `<div class="card noimg"><p class="muted small">No photos for this one. Follow the steps below.</p></div>`}
+    ${ui.fillSlot ? '' : `<button class="btn ${buildR() ? '' : 'btn--primary btn--big'} btn--block" data-a="qlog-lib" data-id="${esc(x.id)}">Do it now · log a set</button>`}
     <div class="row"><span class="chip">${esc(EQUIP_NAME[x.e])}</span><span class="chip">${LEVEL[x.l]}</span><span class="chip">${esc(x.c[0].toUpperCase() + x.c.slice(1))}</span></div>
     <section class="stage stage--hits"><h2 class="h-sec">What it works</h2>${figs({ hits }, 'figs--mini')}
       <div class="stack-s"><div class="row"><span class="small stage__k">Main</span>${regs(x.p)}</div>${x.s.length ? `<div class="row"><span class="small stage__k">Helps</span>${regs(x.s)}</div>` : ''}</div></section>
@@ -562,7 +565,7 @@ function viewLib(id) {
 function addButtons(x) {
   if (ui.fillSlot) return `<button class="btn btn--primary btn--block" data-a="lib-add" data-id="${esc(x.id)}">Use this exercise</button>`;
   const b = buildR();
-  if (!b) return `<button class="btn btn--primary btn--block" data-a="lib-add" data-id="${esc(x.id)}">Add to a workout or session</button>`;
+  if (!b) return `<button class="btn btn--block" data-a="lib-add" data-id="${esc(x.id)}">Add to a workout or session</button>`;
   return `${hasLib(b.items, x.id) ? `<p class="muted small center">Already in ${esc(b.name)}.</p>` : ''}
     <button class="btn btn--primary btn--block" data-a="add-to" data-to="${b.id}" data-id="${esc(x.id)}">Add to ${esc(b.name)}</button>
     <button class="btn btn--block" data-a="lib-add" data-id="${esc(x.id)}">Add somewhere else</button>`;
@@ -659,6 +662,90 @@ function addLibTo(to, libId) {
   r.items.push({ exId: ex.id, sets: ex.kind === 'cardio' ? 1 : 3 });
   ui.build = r.id; save(); render();
   toast(`Added to ${r.name} (${exCount(r.items.length)}). Keep browsing to add more.`);
+}
+
+// ---------- do it now: quick sets ----------
+// From any exercise (library, muscle list, progress) one tap opens this sheet: weight, reps, Log set.
+// No workout needed: sets go into the live workout if there is one, else into a "Quick sets" session
+// (logic.js addQuickSet), so Log, progress and the body map see them at once.
+function openQuick(ex) {
+  if (!ex) return;
+  const cur = quickToday(ex.id);
+  const lastSet = cur?.sets?.filter((s) => s.done).pop();
+  let w = lastSet?.w, r = lastSet?.r;
+  if (lastSet == null && ex.kind !== 'cardio') {
+    const sg = suggestFor(ex, new Date().toISOString(), 3);
+    w = sg.w ?? (ex.bw ? 0 : null); r = sg.reps[0] ?? ex.repMin;
+  }
+  const lc = lastEntry(ex.id)?.cardio;
+  ui.quick = { exId: ex.id, w: w ?? null, r: r ?? null, rir: null, min: lc?.min ?? null, dist: lc?.dist ?? null, undo: null };
+  quickSheet();
+}
+
+// This exercise's entry in the live workout, or in the Quick sets session still open (logic.js QUICK_GAP).
+function quickToday(exId) {
+  const s = S.active || S.sessions.filter((x) => x.quick && Date.now() - new Date(x.end || x.date).getTime() < QUICK_GAP).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+  return s ? [...s.entries].reverse().find((e) => e.exId === exId && !e.slot) || null : null;
+}
+
+function quickSheet() {
+  const q = ui.quick, ex = exById()[q?.exId];
+  if (!ex) return closeSheet();
+  ui.confirm = null;
+  const cardio = ex.kind === 'cardio';
+  const u = ex.bw ? `+${unit()}` : unit();
+  const now = quickToday(ex.id), prev = exerciseHistory(S.sessions, ex.id).find((h) => h.entry !== now), doneSets = now?.sets ? workingSets(now) : [];
+  const where = S.active ? `Goes into ${esc(S.active.name)}.` : 'No workout needed. Shows in Log and on the body map.';
+  const stepper = (k, label, val, inMode) => `<div class="fx__f"><span class="fx__l">${label}</span><div class="fx__row">
+      <button class="btn btn--sq fx__b" data-a="q-step" data-k="${k}" data-d="-1" aria-label="Less ${label.toLowerCase()}">−</button>
+      <input class="in num fx__in" inputmode="${inMode}" aria-label="${label}" data-f="q-${k}" value="${num(val)}" placeholder="—" id="q-${k}">
+      <button class="btn btn--sq fx__b" data-a="q-step" data-k="${k}" data-d="1" aria-label="More ${label.toLowerCase()}">+</button></div></div>`;
+  const el = document.getElementById('sheet');
+  el.innerHTML = `<div class="sheet__card quick" role="dialog" aria-modal="true" aria-labelledby="sheet-t">
+    <div><span class="small-caps">Do it now</span><h2 id="sheet-t" class="hero-card__t">${esc(ex.name)}</h2><p class="muted small">${where}</p></div>
+    ${prev ? `<p class="ex__last"><span class="tag">Last</span> ${esc(fmtDate(prev.session.date))} · ${esc(cardio ? cardioLine(prev.entry.cardio) : setsLine(ex, prev.entry))}</p>` : ''}
+    ${cardio ? `<div class="fx">${stepper('min', 'Minutes', q.min, 'decimal')}<label class="fx__f"><span class="fx__l">Distance (${unit() === 'kg' ? 'km' : 'mi'})</span><input class="in num fx__in" inputmode="decimal" data-f="q-dist" value="${num(q.dist)}" placeholder="—" id="q-dist"></label></div>
+      <button class="btn btn--primary btn--block btn--big" data-a="q-log">Log it</button>`
+    : `<div class="fx">${stepper('w', `Weight (${u})`, q.w, 'decimal')}${stepper('r', 'Reps', q.r, 'numeric')}</div>
+      ${S.settings.rir ? `<div class="fx__rir"><span class="fx__l">Reps left in the tank <span class="muted">(optional)</span></span><div class="seg seg--wrap" role="group" aria-label="Reps left">${[0, 1, 2, 3, 4].map((v) => `<button class="seg__b ${q.rir === v ? 'is-on' : ''}" aria-pressed="${q.rir === v}" data-a="q-rir" data-v="${v}">${v === 4 ? '4+' : v}</button>`).join('')}</div></div>` : ''}
+      <button class="btn btn--primary btn--block btn--big" data-a="q-log">Log set ${doneSets.length + 1}</button>`}
+    ${doneSets.length || (cardio && now?.cardio?.done) ? `<p class="ok">✓ ${cardio ? esc(cardioLine(now.cardio)) : `${doneSets.length} ${doneSets.length === 1 ? 'set' : 'sets'}: ${esc(doneSets.map((s) => setText(ex, s)).join(', '))}`}</p>` : ''}
+    <div class="row-end">${q.undo ? '<button class="btn btn--quiet" data-a="q-undo">Undo last</button>' : ''}<button class="btn" data-a="q-done">Done</button></div></div>`;
+  el.hidden = false;
+}
+
+// Read the sheet's boxes too: a typed value may not have fired "change" yet.
+function quickRead() {
+  const q = ui.quick;
+  for (const k of ['w', 'r', 'min', 'dist']) { const inp = document.getElementById(`q-${k}`); if (inp) q[k] = toNum(inp.value); }
+  if (q.r != null) q.r = Math.round(q.r);
+}
+
+function quickLog() {
+  const q = ui.quick, ex = exById()[q?.exId];
+  if (!ex) return;
+  quickRead();
+  let item;
+  if (ex.kind === 'cardio') {
+    if (!(q.min > 0)) return toast('Enter minutes first.');
+    item = { cardio: { min: q.min, dist: q.dist } };
+  } else {
+    if (q.w == null || !(q.r > 0)) return toast('Enter weight and reps first.');
+    item = { w: q.w, r: q.r, rir: S.settings.rir ? q.rir : null };
+  }
+  const res = addQuickSet(S, ex.id, item, { id: uid });
+  q.undo = res; q.rir = null;
+  save();
+  if (S.active && ex.kind !== 'cardio') startRest(ex.rest || S.settings.rest);
+  render(); quickSheet();
+}
+
+function quickUndo() {
+  const q = ui.quick;
+  if (!q?.undo) return;
+  const gone = undoQuickSet(S, q.undo);
+  if (gone) tombstone(S, 'sessions', gone);
+  q.undo = null; save(); render(); quickSheet();
 }
 
 // Coloured dots for what an exercise works, in the muscle's current heat.
@@ -1248,6 +1335,7 @@ function viewExercise(id) {
   const allTime = !isCardio && h.length ? Math.max(...h.map((x) => bestE1rm(x.entry))) : 0;
   return `${header(esc(ex.name), { backBtn: true, action: `<button class="btn btn--quiet" data-a="edit-ex" data-id="${id}">Edit</button>` })}
   <main class="wrap stack">
+    <button class="btn btn--primary btn--block btn--big" data-a="qlog" data-id="${esc(id)}">${isCardio ? 'Do it now · log it' : 'Do it now · log a set'}</button>
     ${libIdOf(ex) ? `<button class="btn btn--block" data-a="lib" data-id="${esc(libIdOf(ex))}">Photos and how to do it</button>` : ''}
     ${isCardio ? '' : hitLine(ex)}
     <p class="muted small">${esc(musclesTxt(ex))}${isCardio ? '' : ` · ${ex.repMin}–${ex.repMax} reps · add ${num(ex.inc)} ${unit()} when every set hits ${ex.repMax}`}</p>
@@ -1629,6 +1717,20 @@ document.addEventListener('click', (ev) => {
         return setTimeout(() => document.getElementById(`e-${f.e}`)?.scrollIntoView({ block: 'center' }), 0);
       }
       return addSheet(d.id);
+    }
+    case 'qlog-lib': { if (!LIB_BY[d.id]) return; const ex = ensureExercise(d.id); return openQuick(ex); }
+    case 'qlog': return openQuick(exById()[d.id]);
+    case 'q-log': return quickLog();
+    case 'q-undo': return quickUndo();
+    case 'q-done': { const q = ui.quick; closeSheet(); ui.quick = null; return q?.undo && toast('Saved. Find it in Log.'); }
+    case 'q-rir': { quickRead(); const v = Number(d.v); ui.quick.rir = ui.quick.rir === v ? null : v; return quickSheet(); }
+    case 'q-step': {
+      quickRead();
+      const q = ui.quick, ex = exById()[q.exId], dir = Number(d.d);
+      if (d.k === 'w') { const base = q.w ?? (isBarbell(ex) ? BAR[unit()] - dir * (ex?.inc || 5) : 0); q.w = Math.max(0, round(base + dir * (ex?.inc || 5), 0.25)); }
+      else if (d.k === 'r') q.r = Math.max(1, (q.r || 0) + dir);
+      else q.min = Math.max(0, (q.min || 0) + dir * 5);
+      return quickSheet();
     }
     case 'quick-add': return buildR() ? addLibTo(ui.build, d.id) : addSheet(d.id);
     case 'add-to': return addLibTo(d.to, d.id || ui.addLib);
