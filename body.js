@@ -106,6 +106,27 @@ export const PRESETS = [
   { id: 'home', name: 'Home', equip: ['bw', 'bar', 'band', 'db'] },
   { id: 'gym', name: 'Full gym', equip: EQUIPMENT.map((e) => e.id) },
 ];
+// The equipment switch at the top of the app. Full gym uses the gym list in Settings (everything by default).
+export const MODES = [
+  { id: 'none', label: 'None', name: 'No equipment', icon: '<path d="M12 2a2.2 2.2 0 1 1 0 4.4A2.2 2.2 0 0 1 12 2zM6 7.5h12l-.6 2H14.5l-.5 4.5 1.6 8h-2.2L12 15.8 10.6 22H8.4l1.6-8-.5-4.5H6.6z"/>' },
+  { id: 'db', label: 'Dumbbells', name: 'Dumbbells only', icon: '<path d="M2 10h2v4H2zM20 10h2v4h-2zM4 7h3v10H4zM17 7h3v10h-3zM7 11h10v2H7z"/>' },
+  { id: 'gym', label: 'Gym', name: 'Full gym', icon: '<path d="M3 3h2v17H3zM19 3h2v17h-2zM1 20h22v2H1zM5 7h14v2H5zM7 4h2v8H7zM15 4h2v8h-2z"/>' },
+];
+export const MODE = Object.fromEntries(MODES.map((m) => [m.id, m]));
+export const modeOf = (id) => MODE[id] || MODE.gym;
+// The equipment a mode allows. `gym` is the user's gym list (null = everything).
+export function modeEquip(mode, gym) {
+  if (mode === 'none') return ['bw'];
+  if (mode === 'db') return ['bw', 'db'];
+  return gym?.length ? gym : EQUIPMENT.map((e) => e.id);
+}
+// Settings from before the switch: an equipment list of bodyweight only meant "no equipment".
+export function migrateEquip(settings) {
+  if (settings.equipDefault) return settings;
+  const none = settings.equip?.length === 1 && settings.equip[0] === 'bw';
+  return { ...settings, equipDefault: none ? 'none' : 'gym', equip: none ? null : settings.equip };
+}
+
 export const equipLabel = (equip) => {
   const set = new Set(equip);
   const preset = PRESETS.find((p) => p.equip.length === set.size && p.equip.every((e) => set.has(e)));
