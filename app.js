@@ -5,7 +5,7 @@ import {
   addQuickSet, undoQuickSet, QUICK_GAP,
 } from './logic.js';
 import {
-  REGIONS, REGION, UNTRACKED_BY_DEFAULT, STARTER_LIB, hitsOf, EQUIPMENT, EQUIP_NAME, PRESETS, equipLabel, exercisesFor,
+  REGIONS, REGION, UNTRACKED_BY_DEFAULT, STARTER_LIB, hitsOf, EQUIPMENT, EQUIP_NAME, equipLabel, exercisesFor, MODES, modeOf, modeEquip, migrateEquip,
   workEvents, recovery, isDue, statusOf, heatColor, RAMP_CSS, shortLeft, longLeft, regionSets, EXTRAS,
 } from './body.js';
 import { FIGURE } from './bodymap.js';
@@ -24,13 +24,13 @@ const fresh = () => ({
   active: null,
   plan: null,
   deleted: {},
-  settings: { unit: 'lb', rest: 120, target: 10, rir: true, focus: true, restAlert: false, howTo: true, intensity: 'moderate', equip: null, recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
+  settings: { unit: 'lb', rest: 120, target: 10, rir: true, focus: true, restAlert: false, howTo: true, intensity: 'moderate', equip: null, equipDefault: 'gym', recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
 });
 
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) { const d = JSON.parse(raw), f = fresh(); return { ...f, ...d, settings: { ...f.settings, ...d.settings } }; }
+    if (raw) { const d = JSON.parse(raw), f = fresh(); return { ...f, ...d, settings: migrateEquip({ ...f.settings, ...d.settings }) }; }
   } catch { /* storage blocked or corrupt: start clean */ }
   return fresh();
 }
@@ -92,7 +92,7 @@ async function pull() {
 addEventListener('online', () => (acct.dirty ? syncNow() : pull()));
 
 // Fill any fields an older copy of the data lacks.
-function normalise(d) { const f = fresh(); return { ...f, ...d, settings: { ...f.settings, ...d.settings } }; }
+function normalise(d) { const f = fresh(); return { ...f, ...d, settings: migrateEquip({ ...f.settings, ...d.settings }) }; }
 
 // Signed in: whatever this browser holds (guest data included) is merged into the account.
 async function afterSignIn(email) {
@@ -106,7 +106,8 @@ async function afterSignIn(email) {
 }
 navigator.storage?.persist?.().catch(() => {});
 
-const ui = { stack: [{ tab: 'body' }], logSeg: 'history', filter: '', confirm: null, prevHeat: null, libFilter: 'p', editHits: null, authMode: 'signup', fillSlot: null, draft: null };
+const EQ_KEY = 'hypertrophy.eq';
+const ui = { eq: (() => { try { return sessionStorage.getItem(EQ_KEY); } catch { return null; } })() || S.settings.equipDefault || 'gym', stack: [{ tab: 'body' }], logSeg: 'history', filter: '', confirm: null, prevHeat: null, libFilter: 'p', editHits: null, authMode: 'signup', fillSlot: null, draft: null };
 const view = () => ui.stack[ui.stack.length - 1];
 const go = (v) => { ui.stack.push(v); render(true); };
 const back = () => { if (ui.stack.length > 1) ui.stack.pop(); render(true); };
@@ -249,15 +250,49 @@ function nextRoutine() {
 }
 const routineFocus = (r) => { const map = exById(), out = []; for (const it of r.items) for (const x of hitsOf(map[it.exId]).p) if (!out.includes(x)) out.push(x); return out; };
 
-function startWorkout(routineId) {
+// Exercises the equipment switch rules out (e.g. barbell bench on "Dumbbells only") become the best
+// match for the same main muscle that it allows; with none, a muscle slot to pick from. Returns the swap count.
+function fitEquipment(entries, sets, now) {
+  const ok = new Set(['bw', ...equip()]);
+  let n = 0;
+  entries.forEach((e, i) => {
+    const ex = exById()[e.exId], x = ex && LIB_BY[libIdOf(ex)];
+    if (!x || e.cardio || ok.has(x.e)) return;
+    const r = hitsOf(ex).p[0];
+    if (!r) return;
+    const sub = swapFor(entries, r);
+    entries[i] = sub ? { ...newEntry(sub, e.sets?.length || sets, now), slotOf: r } : { id: uid(), slot: r };
+    n++;
+  });
+  return n;
+}
+// A replacement for one muscle: one you've done before with this equipment, else (unless it's no
+// equipment) a hand-picked or library strength move that uses the gear, else the usual slot pick.
+function swapFor(entries, r) {
+  const picks = slotPicks({ entries }, r);
+  const gear = (p) => LIB_BY[p.kind === 'lib' ? p.id : libIdOf(exById()[p.id])]?.e;
+  let pick = picks.find((p) => p.sub === 'Done before');
+  if (!pick && ui.eq !== 'none') {
+    pick = picks.find((p) => gear(p) && gear(p) !== 'bw');
+    const used = new Set(entries.map((e) => libIdOf(exById()[e.exId])).filter(Boolean));
+    const x = !pick && exercisesFor(LIB, r, equip()).find((x) => x.e !== 'bw' && x.c === 'strength' && x.img && !used.has(x.id));
+    if (x) pick = { kind: 'lib', id: x.id };
+  }
+  pick ||= picks[0];
+  return pick && (pick.kind === 'lib' ? ensureExercise(pick.id) : exById()[pick.id]);
+}
+const swappedToast = (n) => n && toast(`Swapped ${n} exercise${n === 1 ? '' : 's'} to fit ${modeOf(ui.eq).name.toLowerCase()}.`);
+
+async function startWorkout(routineId) {
   if (S.active) { tab('today'); return toast('Finish or discard the current workout first.'); }
   const r = S.routines.find((x) => x.id === routineId);
+  if (!LIB) await loadLib();
+  if (S.active) return;
   const map = exById(), now = new Date().toISOString();
-  S.active = {
-    id: uid(), name: r?.name || 'Workout', routineId: r?.id || null, date: now, note: '', rest: null,
-    entries: (r?.items || []).filter((i) => map[i.exId]).map((i) => newEntry(map[i.exId], i.sets, now)),
-  };
-  ui.focusE = null; save(); keepAwake(true); if (!LIB) loadLib(); tab('today');
+  const entries = (r?.items || []).filter((i) => map[i.exId]).map((i) => newEntry(map[i.exId], i.sets, now));
+  const n = LIB ? fitEquipment(entries, 3, now) : 0;
+  S.active = { id: uid(), name: r?.name || 'Workout', routineId: r?.id || null, date: now, note: '', rest: null, entries };
+  ui.focusE = null; save(); keepAwake(true); tab('today'); swappedToast(n);
 }
 
 function finishWorkout(force) {
@@ -378,7 +413,13 @@ function loadLib() {
   return libLoading;
 }
 const libIdOf = (ex) => ex?.lib || STARTER_LIB[ex?.id] || null;
-const equip = () => S.settings.equip || ['bw'];
+// What this workout can use: the switch at the top (opens on the default from Settings).
+const equip = () => modeEquip(ui.eq, S.settings.equip);
+const eqName = () => (ui.eq === 'gym' && S.settings.equip?.length ? eqName() : modeOf(ui.eq).name);
+function setEq(k) { ui.eq = modeOf(k).id; try { sessionStorage.setItem(EQ_KEY, ui.eq); } catch { /* storage blocked */ } }
+function eqSwitch() {
+  return `<div class="eq" role="group" aria-label="Equipment">${MODES.map((m) => `<button class="eq__b ${ui.eq === m.id ? 'is-on' : ''}" data-a="eq" data-k="${m.id}" aria-pressed="${ui.eq === m.id}" title="${m.name}"><svg viewBox="0 0 24 24" aria-hidden="true">${m.icon}</svg><span>${m.label}</span></button>`).join('')}</div>`;
+}
 const tracked = (r) => !S.settings.untracked.includes(r);
 const hoursFor = (r) => S.settings.regionH[r] || S.settings.recoveryH;
 const LEVEL = ['', 'Beginner', 'Intermediate', 'Advanced'];
@@ -451,14 +492,9 @@ function viewBody() {
   ui.prevHeat = Object.fromEntries(REGIONS.map((r) => [r.id, heat[r.id].heat]));
   const next = hitNext(heat, now);
   const tiles = [...REGIONS].sort((a, b) => (tracked(b.id) - tracked(a.id)) || (heat[b.id].left - heat[a.id].left));
-  const eqBtn = `<button class="btn btn--quiet eq-btn" data-a="go-equip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 10h2v4H2zM20 10h2v4h-2zM4 7h3v10H4zM17 7h3v10h-3zM7 11h10v2H7z"/></svg>${esc(equipLabel(equip()))}</button>`;
-  return `${header('Body', { action: eqBtn })}
+  return `${header('Body')}
   <main class="wrap stack">
     ${buildBar()}
-    ${S.settings.equip ? '' : `<section class="card stack-s callout"><h2 class="h-sec">What can you train with?</h2>
-      <p class="muted small">Exercise lists only show what you can do. Change it any time.</p>
-      <div class="row">${PRESETS.map((p) => `<button class="btn ${p.id === 'gym' ? 'btn--primary' : ''}" data-a="equip-preset" data-id="${p.id}">${esc(p.name)}</button>`).join('')}
-      <button class="btn btn--quiet" data-a="go-equip">Pick items</button></div></section>`}
     <section class="stage" aria-label="Muscle recovery map">
       <div class="stage__stats">
         <div><span class="stage__big num">${ready}<small>/${list.length}</small></span><span class="stage__lbl">Ready to train</span></div>
@@ -512,12 +548,12 @@ function viewMuscle(id) {
       <label class="toggle"><input type="checkbox" data-f="track" data-id="${id}" ${on ? 'checked' : ''} id="track-${id}"><span>Track ${esc(r.name.toLowerCase())} on the map and in “Ready to train”</span></label>
     </section>
     <section class="stack-s">
-      <div class="sec-head"><h2 class="h-sec">Exercises</h2><button class="btn btn--quiet" data-a="go-equip">${esc(equipLabel(equip()))}</button></div>
+      <div class="sec-head"><h2 class="h-sec">Exercises</h2><button class="btn btn--quiet" data-a="go-equip">${esc(eqName())}</button></div>
       <div class="seg" role="group" aria-label="Which exercises">
         <button class="seg__b ${ui.libFilter !== 's' ? 'is-on' : ''}" aria-pressed="${ui.libFilter !== 's'}" data-a="lib-filter" data-v="p">Main target (${main.length})</button>
         <button class="seg__b ${ui.libFilter === 's' ? 'is-on' : ''}" aria-pressed="${ui.libFilter === 's'}" data-a="lib-filter" data-v="s">Also works it (${helps.length})</button></div>
       ${!LIB ? '<p class="muted">Loading exercises…</p>' : shown.length ? `<ul class="list">${shown.map(row).join('')}</ul>`
-        : `<div class="card empty"><p>Nothing here for ${esc(equipLabel(equip()).toLowerCase())}. Add equipment to see more.</p><button class="btn" data-a="go-equip">Change equipment</button></div>`}
+        : `<div class="card empty"><p>Nothing here for ${esc(eqName().toLowerCase())}. Add equipment to see more.</p><button class="btn" data-a="go-equip">Change equipment</button></div>`}
     </section>
   </main>`;
 }
@@ -571,20 +607,21 @@ function addButtons(x) {
     <button class="btn btn--block" data-a="lib-add" data-id="${esc(x.id)}">Add somewhere else</button>`;
 }
 
-// Presets plus every item as a checklist. Used in Settings and on the Equipment page.
+// The default for the switch, and what "Full gym" includes. Used in Settings and on the Equipment page.
 function equipControls() {
-  const on = new Set(equip());
-  return `<div class="seg seg--wrap" role="group" aria-label="Presets">${PRESETS.map((p) => {
-      const is = S.settings.equip && p.equip.length === on.size && p.equip.every((e) => on.has(e));
-      return `<button class="seg__b ${is ? 'is-on' : ''}" aria-pressed="${!!is}" data-a="equip-preset" data-id="${p.id}">${esc(p.name)}</button>`;
-    }).join('')}</div>
-    <ul class="checklist" aria-label="Equipment you have">${EQUIPMENT.map((e) => `<li><label class="toggle"><input type="checkbox" data-f="equip" data-id="${e.id}" ${on.has(e.id) ? 'checked' : ''} ${e.always ? 'disabled' : ''} id="eq-${e.id}"><span>${esc(e.name)}${e.always ? ' <span class="muted small">(always on)</span>' : ''}</span></label></li>`).join('')}</ul>`;
+  const on = new Set(modeEquip('gym', S.settings.equip)), def = S.settings.equipDefault;
+  return `<div class="field"><span>Default when the app opens</span>
+      <div class="seg seg--wrap" role="group" aria-label="Default equipment">${MODES.map((m) => `<button class="seg__b ${def === m.id ? 'is-on' : ''}" aria-pressed="${def === m.id}" data-a="eq-default" data-k="${m.id}">${esc(m.name)}</button>`).join('')}</div>
+      <span class="muted small">Switch any time with the buttons at the top. The app opens on this again next time.</span></div>
+    <div class="field"><span>Your full gym has</span>
+      <ul class="checklist" aria-label="Equipment in your full gym">${EQUIPMENT.map((e) => `<li><label class="toggle"><input type="checkbox" data-f="equip" data-id="${e.id}" ${on.has(e.id) ? 'checked' : ''} ${e.always ? 'disabled' : ''} id="eq-${e.id}"><span>${esc(e.name)}${e.always ? ' <span class="muted small">(always on)</span>' : ''}</span></label></li>`).join('')}</ul></div>`;
 }
 
 function viewEquip() {
   return `${header('Equipment', { backBtn: true })}
   <main class="wrap stack">
-    <p class="muted">Set what you can use before a workout. Exercise lists only show moves you can do with it.</p>
+    <p class="muted">Pick what you have today. Exercise lists, plans and workouts only use moves it allows.</p>
+    ${eqSwitch()}
     <section class="card stack-s">${equipControls()}</section>
     <button class="btn btn--primary btn--block" data-a="back">Done</button>
   </main>`;
@@ -786,13 +823,14 @@ async function startPlanSession(idx) {
   if (S.active) { tab('today'); return toast('Finish or discard the current workout first.'); }
   const p = S.plan, ses = p?.sessions[idx];
   if (!ses) return;
-  if ((ses.focus?.length || ses.items.some((it) => !exById()[it.ref])) && !LIB) await loadLib();
+  if (!LIB) await loadLib();
   const now = new Date().toISOString(), lvl = S.settings.intensity;
   const entries = [];
   for (const it of ses.items) {
     const ex = resolveRef(it.ref);
     if (ex) entries.push(newEntry(ex, setsFor(it.sets, lvl), now));
   }
+  const n = LIB ? fitEquipment(entries, INTENSITY[lvl].sets, now) : 0;
   // Muscle-group slots get an exercise picked for them: the last one used for that muscle, else an
   // easy one your equipment allows. Swap it from the exercise's Options if you want something else.
   for (const r of ses.focus || []) {
@@ -801,13 +839,13 @@ async function startPlanSession(idx) {
     entries.push(ex ? { ...newEntry(ex, INTENSITY[lvl].sets, now), slotOf: r } : { id: uid(), slot: r });
   }
   S.active = { id: uid(), name: ses.name, routineId: null, planId: p.id, planIdx: idx, date: now, note: '', rest: null, entries };
-  ui.focusE = null; save(); keepAwake(true); tab('today');
+  ui.focusE = null; save(); keepAwake(true); tab('today'); swappedToast(n);
 }
 
 function choosePlan(id) {
   const t = PLAN[id];
   S.plan = { id: uid(), templateId: id, name: t.name, goal: 'muscle', start: todayKey(), weeks: 8, days: [...t.days], sessions: structuredClone(t.sessions) };
-  if (!S.settings.equip) S.settings.equip = t.equip === 'none' ? ['bw'] : PRESETS.find((p) => p.id === 'gym').equip;
+  if (t.equip === 'none') setEq('none');
   save(); ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; render(true);
   toast('Plan set. Your first session is on Train.');
 }
@@ -856,7 +894,7 @@ function viewPlans() {
 }
 
 function plansSections() {
-  const eq = equip(), gym = eq.length > 2;
+  const gym = ui.eq !== 'none';
   const card = (t) => `<li><button class="card plan-opt" data-a="plan-choose" data-id="${t.id}">
       <span class="plan-opt__head"><b>${esc(t.name)}</b><span class="chip">${t.equip === 'none' ? 'No equipment' : 'Full gym'}</span></span>
       <span class="muted small">${esc(t.blurb)}</span>
@@ -1062,7 +1100,7 @@ function viewPassword(del) {
 // ---------- views ----------
 const header = (title, { backBtn = false, action = '' } = {}) => `<header class="top"><div class="top__in">
   ${backBtn ? '<button class="btn btn--quiet back" data-a="back" aria-label="Back"><span aria-hidden="true">‹</span> Back</button>' : ''}
-  <h1 class="top__title">${title}</h1>${action}</div></header>`;
+  <h1 class="top__title">${title}</h1>${action}${backBtn || action ? '' : eqSwitch()}</div></header>`;
 
 function bodyCard() {
   const heat = heatNow(), list = REGIONS.filter((r) => tracked(r.id));
@@ -1072,7 +1110,7 @@ function bodyCard() {
       <span class="stack-s"><span><span class="stage__big num">${ready}<small>/${list.length}</small></span><span class="stage__lbl">muscles ready</span></span>
       ${next.length ? `<span class="small">Hit next: <b>${esc(next.slice(0, 3).map((r) => r.name).join(', '))}</b></span>` : '<span class="small">Everything is cooling down. Rest or train what’s blue.</span>'}
       <span class="stage__more small">Open body map ›</span></span></button>
-    <button class="btn btn--quiet stage__eq" data-a="go-equip">Equipment: ${esc(equipLabel(equip()))}</button></section>`;
+    <button class="btn btn--quiet stage__eq" data-a="go-equip">Equipment: ${esc(eqName())}</button></section>`;
 }
 
 function viewToday() {
@@ -1364,7 +1402,7 @@ function viewPicker(target) {
     <label class="field"><span>Search</span><input class="in" type="search" data-f="filter" value="${esc(ui.filter)}" id="pick-q" autocomplete="off"></label>
     <div id="pick-list" class="stack">${groups.map(([m, list]) => `<section class="stack-s"><h2 class="h-sec small-caps">${m}</h2>
       <ul class="list">${list.map((e) => `<li><button class="card row-btn" data-a="pick-ex" data-id="${e.id}" data-target="${esc(target)}"><span>${esc(e.name)}</span><span class="muted small">${e.kind === 'cardio' ? 'Cardio' : `${e.repMin}–${e.repMax}`}</span></button></li>`).join('')}</ul></section>`).join('')}
-      ${libHits.length ? `<section class="stack-s"><h2 class="h-sec small-caps">Exercise library · ${esc(equipLabel(equip()))}</h2>
+      ${libHits.length ? `<section class="stack-s"><h2 class="h-sec small-caps">Exercise library · ${esc(eqName())}</h2>
         <ul class="list">${libHits.map((x) => `<li><button class="card row-btn" data-a="pick-lib" data-id="${esc(x.id)}" data-target="${esc(target)}"><span>${esc(x.n)}<br><span class="muted small">${esc(x.p.map((r) => REGION[r].name).join(', '))} · ${esc(EQUIP_NAME[x.e])}</span></span><span aria-hidden="true">+</span></button></li>`).join('')}</ul></section>` : ''}
       ${!groups.length && !libHits.length ? `<p class="muted">${q.length >= 2 && !LIB ? 'Searching the library…' : 'No match. Use New to add it.'}</p>` : ''}
       ${q.length < 2 ? '<p class="muted small">Type to search 750+ exercises in the library too.</p>' : ''}</div>
@@ -1398,7 +1436,7 @@ function viewSettings() {
         <span class="muted small">How long a muscle worked to red takes to turn blue again. Set a different time per muscle on its page.</span></div>
     </section>
     <section class="card stack-s"><h2 class="h-sec">Equipment</h2>
-      <p class="muted small">Check what you have. Exercise lists only show moves you can do with it.</p>
+      <p class="muted small">Exercise lists, plans and workouts only use moves the selected equipment allows.</p>
       ${equipControls()}</section>
     <section class="card stack-s"><h2 class="h-sec">Text and theme</h2><p class="muted small">Font, size, spacing, contrast and six themes, kept readable by the Legible design system.</p>
       <button class="btn" data-a="reader">Open reading settings</button></section>
@@ -1567,7 +1605,7 @@ function viewAI() {
       <label class="field"><span class="h-sec">Describe the workout you want</span>
         <textarea class="in" name="desc" id="ai-desc" rows="4" maxlength="${MAX_DESC}" placeholder="Goal, time, days a week, injuries, what you like or hate…" ${a.busy ? 'disabled' : ''}>${esc(a.desc)}</textarea></label>
       ${a.desc ? '' : `<div class="row">${AI_IDEAS.map((t, i) => `<button type="button" class="chip chip--btn" data-a="ai-idea" data-i="${i}">${esc(t)}</button>`).join('')}</div>`}
-      <p class="muted small">It picks only exercises in the app that your equipment allows (${esc(equipLabel(equip()))}). <button type="button" class="btn btn--quiet" data-a="go-equip">Change</button></p>
+      <p class="muted small">It picks only exercises in the app that your equipment allows (${esc(eqName())}). <button type="button" class="btn btn--quiet" data-a="go-equip">Change</button></p>
       ${aiReady() || aiServer?.asking ? `<button class="btn btn--primary btn--block btn--big" ${a.busy ? 'disabled' : ''}>${a.busy ? 'Building your workout…' : 'Build it'}</button><p class="muted small center">${esc(src)}</p>` : gate}
       ${a.err ? `<p class="small danger" role="alert">${esc(a.err)}</p>` : ''}
     </form>
@@ -1808,7 +1846,8 @@ document.addEventListener('click', (ev) => {
     case 'lib-filter': ui.libFilter = d.v; return render();
     case 'flip': return el.classList.toggle('is-paused');
     case 'go-equip': return go({ name: 'equip' });
-    case 'equip-preset': S.settings.equip = [...PRESETS.find((p) => p.id === d.id).equip]; save(); return render();
+    case 'eq': setEq(d.k); return render();
+    case 'eq-default': S.settings.equipDefault = modeOf(d.k).id; setEq(d.k); save(); return render();
     case 'rh': case 'rh-default': {
       const cur = d.a === 'rh' ? hoursFor(d.id) : S.settings.recoveryH;
       const v = Math.max(24, Math.min(168, cur + Number(d.d)));
@@ -1901,9 +1940,11 @@ document.addEventListener('change', async (ev) => {
       S.settings.untracked = [...u]; save(); return render();
     }
     case 'equip': {
-      const e = new Set(equip());
+      const e = new Set(modeEquip('gym', S.settings.equip));
       if (t.checked) e.add(d.id); else e.delete(d.id);
-      S.settings.equip = EQUIPMENT.map((x) => x.id).filter((x) => x === 'bw' || e.has(x)); save(); return render();
+      S.settings.equip = EQUIPMENT.map((x) => x.id).filter((x) => x === 'bw' || e.has(x));
+      if (S.settings.equip.length === EQUIPMENT.length) S.settings.equip = null;
+      save(); return render();
     }
     case 'r-name': { const r = S.routines.find((x) => x.id === d.id); r.name = t.value.trim() || 'Routine'; return save(); }
     case 'import': return importBackup(t.files[0]);
