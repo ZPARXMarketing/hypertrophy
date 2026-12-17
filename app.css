@@ -13,7 +13,10 @@ body.has-rest { --rest-h: 64px; }
   --accent-tint: color-mix(in oklab, var(--accent) 12%, var(--surface));
 }
 
-html { -webkit-text-size-adjust: 100%; }
+html { -webkit-text-size-adjust: 100%; touch-action: manipulation; }
+/* Touch screens: no double-tap zoom eating the second of two quick taps, and no text selection
+   or callout when a button is tapped fast or held. Pinch zoom still works. */
+button, .btn, a, summary, [role=button], [data-a] { touch-action: manipulation; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 [hidden] { display: none !important; }
 *, *::before, *::after { box-sizing: border-box; }
 body {
