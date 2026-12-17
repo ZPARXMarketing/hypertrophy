@@ -9,7 +9,7 @@ import {
   workEvents, recovery, isDue, statusOf, heatColor, RAMP_CSS, shortLeft, longLeft, regionSets, EXTRAS,
 } from './body.js';
 import { FIGURE, nearestRegion } from './bodymap.js';
-import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, rotation, freshest, bonusSets } from './plan.js';
+import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, rotation, freshest, bonusSets, GROUPS, GROUP, groupRoutines, groupPlan } from './plan.js';
 import { merge, tombstone, api } from './sync.js';
 import { PROVIDERS, DEFAULT_PROVIDER, providerOf, MAX_DESC, candidates, request as aiRequest, replyText, parse as aiParse } from './ai.js';
 
@@ -19,6 +19,7 @@ const fresh = () => ({
   v: 1,
   exercises: structuredClone(EXERCISES),
   routines: structuredClone(ROUTINES),
+  groups: [],
   sessions: [],
   body: [],
   active: null,
@@ -838,7 +839,7 @@ async function startPlanSession(idx) {
     const ex = pick && (pick.kind === 'lib' ? ensureExercise(pick.id) : exById()[pick.id]);
     entries.push(ex ? { ...newEntry(ex, INTENSITY[lvl].sets, now), slotOf: r } : { id: uid(), slot: r });
   }
-  S.active = { id: uid(), name: ses.name, routineId: null, planId: p.id, planIdx: idx, date: now, note: '', rest: null, entries };
+  S.active = { id: uid(), name: ses.name, routineId: ses.routineId || null, planId: p.id, planIdx: idx, date: now, note: '', rest: null, entries };
   ui.focusE = null; save(); keepAwake(true); tab('today'); swappedToast(n);
 }
 
@@ -888,6 +889,73 @@ function heroCard() {
     <p class="small center"><button class="btn btn--quiet" data-a="go-plans">Not sure what to do? Follow a plan</button></p></section>`;
 }
 
+// ---------- workout groups ----------
+// A named set of saved sessions. Start any one, or schedule the whole group as your plan.
+const findGroup = (id) => S.groups.find((g) => g.id === id);
+function groupsSection() {
+  const mine = S.groups.map((g) => {
+    const rs = groupRoutines(g, S.routines);
+    return `<li><button class="card row-btn" data-a="go-group" data-id="${g.id}"><span><b>${esc(g.name)}</b>${S.plan?.groupId === g.id ? ' <span class="chip chip--accent">Scheduled</span>' : ''}<br><span class="muted small">${rs.length} ${rs.length === 1 ? 'workout' : 'workouts'}${rs.length ? ` · ${esc(rs.map((r) => r.name).join(', '))}` : ''}</span></span><span aria-hidden="true">›</span></button></li>`;
+  });
+  const ready = GROUPS.filter((t) => !S.groups.some((g) => g.templateId === t.id)).map((t) => `<li class="card stack-s"><span class="plan-opt__head"><b>${esc(t.name)}</b><span class="chip">Ready-made</span></span>
+    <span class="muted small">${esc(t.blurb)}</span><span class="small">${t.sessions.map((x) => esc(x.name)).join(' · ')}</span>
+    <button class="btn" data-a="group-add" data-id="${t.id}">Add this group</button></li>`);
+  return `<section class="stack-s"><div class="sec-head"><h2 class="h-sec">Workout groups</h2><button class="btn btn--quiet" data-a="group-new">New group</button></div>
+    <p class="muted small">Group a few workouts, then schedule the whole group across your week.</p>
+    ${mine.length || ready.length ? `<ul class="list">${[...mine, ...ready].join('')}</ul>` : ''}</section>`;
+}
+
+async function addReadyGroup(id) {
+  const t = GROUP[id], have = S.groups.find((g) => g.templateId === id);
+  if (have) return go({ name: 'group', id: have.id });
+  if (!LIB) await loadLib();
+  if (!LIB) return toast('Could not load the exercise library. Check your connection and try again.');
+  const made = t.sessions.map((x) => ({ id: uid(), name: x.name, items: x.items.map((it) => ({ exId: resolveRef(it.ref)?.id, sets: it.sets })).filter((it) => it.exId) }));
+  const g = { id: uid(), name: t.name, templateId: id, routineIds: made.map((r) => r.id), days: [...t.days] };
+  S.routines.push(...made); S.groups.push(g); save();
+  go({ name: 'group', id: g.id }); toast(`${t.name} added: ${made.length} workouts.`);
+}
+
+function scheduleGroup(g) {
+  const dr = ui.gdraft;
+  if (!groupRoutines(g, S.routines).length) return toast('Add a workout to the group first.');
+  if (!dr.days.length) return toast('Pick at least one training day.');
+  const go2 = () => {
+    g.days = [...dr.days];
+    S.plan = groupPlan(g, S.routines, { id: uid(), start: todayKey(), days: dr.days, weeks: dr.weeks });
+    save(); if (!LIB) loadLib();
+    ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; render(true); toast(`${g.name} scheduled. Your first workout is on Train.`);
+  };
+  return S.plan ? confirmSheet('Replace your plan?', 'Your workouts stay in your history.', 'Replace', go2) : go2();
+}
+
+function viewGroup(id) {
+  const g = findGroup(id);
+  if (!g) return viewPlanTab();
+  const map = exById(), rs = groupRoutines(g, S.routines), heat = heatNow();
+  if (ui.gdraft?.id !== id) ui.gdraft = { id, days: [...(g.days || DEFAULT_DAYS[Math.min(6, Math.max(2, rs.length))])], weeks: 8 };
+  const dr = ui.gdraft;
+  const others = S.routines.filter((r) => !g.routineIds.includes(r.id));
+  return `${header('Workout group', { backBtn: true })}<main class="wrap stack">
+    <label class="field"><span>Name</span><input class="in" data-f="g-name" data-id="${id}" value="${esc(g.name)}" id="g-name"></label>
+    <section class="stack-s"><h2 class="h-sec">Workouts</h2>
+      ${rs.length ? '' : '<div class="card empty"><p>No workouts yet. Add saved sessions below.</p></div>'}
+      <ul class="list">${rs.map((r, i) => `<li class="card stack-s"><div class="sec-head"><b>${esc(r.name)}</b>
+        <span class="row-tight">${i > 0 ? `<button class="btn btn--sq" data-a="g-move" data-id="${id}" data-i="${i}" data-d="-1" aria-label="Move up">↑</button>` : ''}${i < rs.length - 1 ? `<button class="btn btn--sq" data-a="g-move" data-id="${id}" data-i="${i}" data-d="1" aria-label="Move down">↓</button>` : ''}<button class="btn btn--sq danger" data-a="g-remove" data-id="${id}" data-r="${r.id}" aria-label="Remove from group">✕</button></span></div>
+        ${regionDots(routineFocus(r), heat)}
+        <p class="small clamp">${esc(r.items.map((it) => map[it.exId]?.name).filter(Boolean).join(', '))}</p>
+        <div class="grid2"><button class="btn btn--primary" data-a="start" data-id="${r.id}">Start</button><button class="btn" data-a="edit-routine" data-id="${r.id}">Edit</button></div></li>`).join('')}</ul>
+      ${others.length ? `<details class="more card"><summary class="h-sec">Add a saved session</summary><ul class="list more__in">${others.map((r) => `<li><button class="card row-btn" data-a="g-add" data-id="${id}" data-r="${r.id}"><span><b>${esc(r.name)}</b><br><span class="muted small">${exCount(r.items.length)}</span></span><span aria-hidden="true">+</span></button></li>`).join('')}</ul></details>` : ''}
+      <button class="btn btn--block" data-a="g-new-routine" data-id="${id}">New workout in this group</button></section>
+    <section class="card stack-s"><h2 class="h-sec">Schedule the whole group</h2>
+      <p class="muted small">The workouts take turns on the days you pick. A missed day doesn't skip one.</p>
+      <div class="field"><span>Which days</span><div class="seg seg--wrap" role="group" aria-label="Training days">${[1, 2, 3, 4, 5, 6, 0].map((w) => `<button class="seg__b seg__b--day ${dr.days.includes(w) ? 'is-on' : ''}" aria-pressed="${dr.days.includes(w)}" data-a="g-day" data-v="${w}">${WD[w]}</button>`).join('')}</div></div>
+      <div class="field"><span>How long</span><div class="seg seg--wrap" role="group" aria-label="Weeks">${[4, 8, 12, 16].map((n) => `<button class="seg__b ${dr.weeks === n ? 'is-on' : ''}" aria-pressed="${dr.weeks === n}" data-a="g-weeks" data-v="${n}">${n} weeks</button>`).join('')}</div></div>
+      <button class="btn btn--primary btn--block" data-a="g-schedule" data-id="${id}">${S.plan?.groupId === id ? 'Reschedule' : 'Schedule this group'}</button></section>
+    <button class="btn btn--quiet danger" data-a="g-delete" data-id="${id}">Delete group (keeps its workouts)</button>
+  </main>`;
+}
+
 function viewPlans() {
   return `${header('Plans', { backBtn: true })}
   <main class="wrap stack">${plansSections()}</main>`;
@@ -901,6 +969,7 @@ function plansSections() {
       <span class="small">${t.sessions.map((x) => esc(x.name)).join(' · ')} · ${t.days.map((d) => WD[d]).join(', ')}</span></button></li>`;
   const order = [...PLANS].sort((a, b) => ((a.equip === 'gym') === gym ? -1 : 1) - ((b.equip === 'gym') === gym ? -1 : 1));
   return `
+    ${groupsSection()}
     <section class="card stack-s"><h2 class="h-sec">Or describe it</h2><p class="muted small">Tell the AI coach your goal, days, time and injuries. It builds a plan from exercises your equipment allows.</p>
       <button class="btn btn--primary" data-a="go-ai">Open AI coach</button></section>
     <section class="stack-s"><h2 class="h-sec">Ready-made: just press Start</h2><ul class="list">${order.map(card).join('')}</ul></section>
@@ -1141,6 +1210,7 @@ function viewToday() {
       <div class="stack-s more__in"><div class="sec-head"><span class="muted small">${S.routines.length} saved ${S.routines.length === 1 ? 'session' : 'sessions'}</span><button class="btn btn--quiet" data-a="new-routine">New session</button></div>
       <ul class="list">${S.routines.map(routineCard).join('')}</ul>
       <button class="btn btn--block" data-a="start" data-id="">Empty workout</button>
+      <button class="btn btn--block" data-a="tab" data-t="plan">Workout groups</button>
       ${S.plan ? '' : '<button class="btn btn--block" data-a="go-plans">Choose a plan</button>'}</div>
     </details>
   </main>`;
@@ -1657,6 +1727,7 @@ function render(scrollTop = false) {
     : v.name === 'exercise' ? viewExercise(v.id)
     : v.name === 'picker' ? viewPicker(v.target)
     : v.name === 'routine' ? viewRoutine(v.id)
+    : v.name === 'group' ? viewGroup(v.id)
     : v.name === 'ex-edit' ? viewExEdit(v.id, v.target) : viewToday();
   const y = scrollY;
   main.innerHTML = html;
@@ -1885,12 +1956,26 @@ document.addEventListener('click', (ev) => {
         S.routines.forEach((r) => { r.items = r.items.filter((i) => i.exId !== d.id); });
         save(); back();
       }, true);
+    case 'go-group': return go({ name: 'group', id: d.id });
+    case 'group-add': return addReadyGroup(d.id);
+    case 'group-new': { const g = { id: uid(), name: `Group ${S.groups.length + 1}`, routineIds: [] }; S.groups.push(g); save(); return go({ name: 'group', id: g.id }); }
+    case 'g-add': findGroup(d.id)?.routineIds.push(d.r); save(); return render();
+    case 'g-remove': { const g = findGroup(d.id); g.routineIds = g.routineIds.filter((x) => x !== d.r); save(); return render(); }
+    case 'g-move': {
+      const g = findGroup(d.id), ids = groupRoutines(g, S.routines).map((r) => r.id), i = Number(d.i), j = i + Number(d.d);
+      [ids[i], ids[j]] = [ids[j], ids[i]]; g.routineIds = ids; save(); return render();
+    }
+    case 'g-new-routine': { const r = { id: uid(), name: `Session ${S.routines.length + 1}`, items: [] }; S.routines.push(r); findGroup(d.id)?.routineIds.push(r.id); save(); return go({ name: 'routine', id: r.id }); }
+    case 'g-day': { const dr = ui.gdraft, w = Number(d.v); dr.days = dr.days.includes(w) ? dr.days.filter((x) => x !== w) : [...dr.days, w]; return render(); }
+    case 'g-weeks': ui.gdraft.weeks = Number(d.v); return render();
+    case 'g-schedule': return scheduleGroup(findGroup(d.id));
+    case 'g-delete': return confirmSheet('Delete group?', 'Its workouts stay in your saved sessions, and your history stays.', 'Delete', () => { S.groups = S.groups.filter((g) => g.id !== d.id); tombstone(S, 'groups', d.id); save(); back(); }, true);
     case 'new-routine': { const r = { id: uid(), name: `Session ${S.routines.length + 1}`, items: [] }; S.routines.push(r); save(); return go({ name: 'routine', id: r.id }); }
     case 'edit-routine': return go({ name: 'routine', id: d.id });
     case 'r-sets': { const it = S.routines.find((r) => r.id === d.id).items[d.i]; it.sets = Math.max(1, Math.min(10, it.sets + Number(d.d))); save(); return render(); }
     case 'r-move': { const items = S.routines.find((r) => r.id === d.id).items, i = Number(d.i), j = i + Number(d.d); [items[i], items[j]] = [items[j], items[i]]; save(); return render(); }
     case 'r-del-item': { S.routines.find((r) => r.id === d.id).items.splice(d.i, 1); save(); return render(); }
-    case 'r-delete': return confirmSheet('Delete session?', 'Workouts you already logged with it stay in your history.', 'Delete', () => { S.routines = S.routines.filter((r) => r.id !== d.id); tombstone(S, 'routines', d.id); save(); back(); }, true);
+    case 'r-delete': return confirmSheet('Delete session?', 'Workouts you already logged with it stay in your history.', 'Delete', () => { S.routines = S.routines.filter((r) => r.id !== d.id); tombstone(S, 'routines', d.id); S.groups.forEach((g) => { g.routineIds = g.routineIds.filter((x) => x !== d.id); }); save(); back(); }, true);
     case 'unit': S.settings.unit = d.u; save(); return render();
     case 'reader': return document.querySelector('legible-reader')?.toggle(true);
     case 'export': return exportBackup();
@@ -1956,6 +2041,7 @@ document.addEventListener('change', async (ev) => {
       if (S.settings.equip.length === EQUIPMENT.length) S.settings.equip = null;
       save(); return render();
     }
+    case 'g-name': { const g = findGroup(d.id); g.name = t.value.trim() || 'Group'; return save(); }
     case 'r-name': { const r = S.routines.find((x) => x.id === d.id); r.name = t.value.trim() || 'Routine'; return save(); }
     case 'import': return importBackup(t.files[0]);
     case 'ai-key': { const k = t.value.trim(); if (!k) return; aiCfg.key = k; saveAi(); render(); return toast('Key saved on this device.'); }

@@ -62,6 +62,33 @@ export const PLANS = [
 ];
 export const PLAN = Object.fromEntries(PLANS.map((p) => [p.id, p]));
 
+// ---------- workout groups ----------
+// A group is a named set of saved sessions that can be scheduled as one plan.
+// Ready-made groups are added to your saved sessions first, so every workout can be edited.
+export const GROUPS = [
+  {
+    id: 'floor-fb3', name: 'Floor only full body', days: [1, 3, 5],
+    blurb: 'Three workouts, nothing but the floor. Together they hit every muscle except biceps and lats, which need something to pull on.',
+    sessions: [
+      S('Floor A', [['Bodyweight_Squat', 3], ['Pushups', 3], ['x-pike-push', 3], ['Butt_Lift_Bridge', 3], ['x-superman', 2], ['Dead_Bug', 2]]),
+      S('Floor B', [['Bodyweight_Walking_Lunge', 3], ['Push-Up_Wide', 3], ['x-ytw', 3], ['Single_Leg_Glute_Bridge', 3], ['x-single-calf', 3], ['Reverse_Crunch', 2]]),
+      S('Floor C', [['x-sumo-squat', 3], ['Push-Ups_-_Close_Triceps_Position', 3], ['Glute_Kickback', 3], ['x-superman', 3], ['x-calf-raise', 2], ['Crunches', 2]]),
+    ],
+  },
+];
+export const GROUP = Object.fromEntries(GROUPS.map((g) => [g.id, g]));
+
+// The group's sessions, in order, that still exist.
+export const groupRoutines = (group, routines) => group.routineIds.map((id) => routines.find((r) => r.id === id)).filter(Boolean);
+
+// A group as a plan: its sessions rotate across the chosen days for `weeks` weeks.
+export function groupPlan(group, routines, { id, start, days, weeks }) {
+  return {
+    id, templateId: null, groupId: group.id, name: group.name, goal: 'muscle', start, weeks, days: [...days],
+    sessions: groupRoutines(group, routines).map((r) => ({ name: r.name, routineId: r.id, focus: [], items: r.items.map((it) => ({ ref: it.exId, sets: it.sets })) })),
+  };
+}
+
 // ---------- your own plan: muscle groups per session, exercises chosen as you go ----------
 const F = (name, focus) => ({ name, focus, items: [] });
 export const SPLITS = {
