@@ -2,7 +2,7 @@ import { EXERCISES, ROUTINES } from './data.js';
 import {
   e1rm, score, workingSets, bestE1rm, volume, exerciseHistory, suggest, suggestCardio,
   compare, findPRs, trend, weekStart, localDate, weekStats, bodyTrend, needsDeload, daysBetween, plates, warmups, BAR, round,
-  addQuickSet, undoQuickSet, QUICK_GAP,
+  addQuickSet, undoQuickSet, QUICK_GAP, nextUp,
 } from './logic.js';
 import {
   REGIONS, REGION, UNTRACKED_BY_DEFAULT, STARTER_LIB, hitsOf, EQUIPMENT, EQUIP_NAME, equipLabel, exercisesFor, MODES, modeOf, modeEquip, migrateEquip,
@@ -24,7 +24,7 @@ const fresh = () => ({
   active: null,
   plan: null,
   deleted: {},
-  settings: { unit: 'lb', rest: 120, target: 10, rir: true, focus: true, restAlert: false, howTo: true, intensity: 'moderate', equip: null, equipDefault: 'gym', recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
+  settings: { unit: 'lb', rest: 120, target: 10, rir: true, focus: true, rotate: true, restAlert: false, howTo: true, intensity: 'moderate', equip: null, equipDefault: 'gym', recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
 });
 
 function load() {
@@ -182,6 +182,12 @@ function tick() {
   const bar = document.getElementById('rest');
   const r = S.active?.rest;
   document.querySelectorAll('[data-elapsed]').forEach((el) => { el.textContent = clock((Date.now() - new Date(S.active?.date || Date.now())) / 1000); });
+  // Each exercise's own rest clock (the queue and the focus card).
+  document.querySelectorAll('[data-cd]').forEach((el) => {
+    const left = (Number(el.dataset.cd) - Date.now()) / 1000;
+    el.textContent = left > 0 ? clock(left) : 'Ready';
+    el.closest('.q__i, .fx__wait')?.classList.toggle('is-ready', left <= 0);
+  });
   if (!r) { bar.hidden = true; document.body.classList.remove('has-rest'); return; }
   const left = (r.end - Date.now()) / 1000;
   if (left <= 0 && !r.beeped) { r.beeped = true; save(); beep(); if (document.visibilityState === 'hidden') restNotify(); }
@@ -307,7 +313,7 @@ function finishWorkout(force) {
     if (offer.length) return bonusSheet(offer);
   }
   const entries = a.entries.filter((e) => !e.slot)
-    .map((e) => (e.cardio ? e : { ...e, sets: workingSets(e) }))
+    .map(({ restEnd, ...e }) => (e.cardio ? e : { ...e, sets: workingSets(e) }))
     .filter((e) => (e.cardio ? e.cardio.done && e.cardio.min > 0 : e.sets.length));
   if (!entries.length) return confirmSheet('Nothing logged', 'No sets are checked off, so there is nothing to save. Discard this workout?', 'Discard', discardWorkout, true);
   const done = { ...a, entries, end: new Date().toISOString() };
@@ -1247,6 +1253,7 @@ function focusCard(session) {
     ${prev ? `<p class="ex__last"><span class="tag">Last</span> ${esc(fmtDate(prevSession.date))} · ${esc(setsLine(ex, prev))}</p>` : ''}
     <p class="ex__next"><span class="tag tag--accent">Goal</span> ${goalSets(ex, sg)}${esc(goalText(ex, sg))}</p>
     ${howTo(ex)}
+    ${s && e.restEnd > Date.now() ? `<p class="fx__wait"><span class="tag">Resting</span> Ready in <b class="num" data-cd="${e.restEnd}">${clock((e.restEnd - Date.now()) / 1000)}</b></p>` : ''}
     ${s ? `<div class="fx">${stepper('w', `Weight (${u})`, s.w, 'decimal')}${stepper('r', 'Reps', s.r, 'numeric')}</div>
       ${S.settings.rir ? `<div class="fx__rir"><span class="fx__l">Reps left in the tank <span class="muted">(optional)</span></span><div class="seg seg--wrap" role="group" aria-label="Reps left">${[0, 1, 2, 3, 4].map((v) => `<button class="seg__b ${s.rir === v ? 'is-on' : ''}" aria-pressed="${s.rir === v}" data-a="fx-rir" data-v="${v}" data-s="${sid}" data-e="${eid}" data-i="${i}">${v === 4 ? '4+' : v}</button>`).join('')}</div></div>` : ''}
       ${barLine(ex, s.w, { warm: i === 0 })}
@@ -1257,6 +1264,32 @@ function focusCard(session) {
       <span class="push"></span>${idx < list.length - 1 ? `<button class="btn btn--quiet" data-a="fx-move" data-s="${sid}" data-d="1">${s ? 'Skip for now' : 'Next'} ›</button>` : ''}</div>
   </article>
   ${after && after !== e ? `<p class="muted small">Up next: <b>${esc(exById()[after.exId]?.name || '')}</b></p>` : ''}`;
+}
+
+// ---------- rotation: train one exercise while the last one rests ----------
+const primOf = (e) => hitsOf(exById()[e.exId]).p;
+function rotateOn(e) {
+  const a = S.active, n = nextUp(a.entries, { lastId: e.id, prim: primOf });
+  const name = (x) => exById()[x.exId]?.name || 'Next exercise';
+  if (!n) { a.rest = null; ui.focusE = null; save(); tick(); return render(true); }
+  ui.focusE = n.entry.id;
+  if (n.wait > 0) startRest(n.wait / 1000);
+  else { a.rest = null; save(); tick(); if (n.entry !== e) toast(`Next: ${name(n.entry)}${e.sets.some((x) => !x.done) ? ` while ${name(e)} rests` : ''}.`); }
+  render(true);
+  document.querySelector('.q__i.is-cur')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+}
+// Every exercise still to do, with sets left and its own rest clock. Tap one to switch to it.
+function queue(session) {
+  if (!S.settings.rotate) return '';
+  const open = session.entries.filter(isOpen);
+  if (open.length < 2) return '';
+  const cur = focusEntry(session), now = Date.now();
+  return `<section class="q" aria-label="Exercises to do"><ol class="q__l">${open.map((e) => {
+    const left = e.cardio ? 1 : e.sets.filter((x) => !x.done).length, resting = e.restEnd > now;
+    const st = e === cur ? '<span class="q__st">Now</span>' : resting ? `<span class="q__st num" data-cd="${e.restEnd}">${clock((e.restEnd - now) / 1000)}</span>` : '<span class="q__st">Ready</span>';
+    return `<li><button class="q__i ${e === cur ? 'is-cur' : ''} ${resting ? '' : 'is-ready'}" data-a="fx-go" data-e="${e.id}">
+      <span class="q__n">${esc(exById()[e.exId]?.name || 'Exercise')}</span><span class="q__s muted small">${e.cardio ? 'Cardio' : `${left} ${left === 1 ? 'set' : 'sets'} left`}</span>${st}</button></li>`;
+  }).join('')}</ol></section>`;
 }
 
 function viewWorkout(session, live) {
@@ -1271,7 +1304,7 @@ function viewWorkout(session, live) {
       : `${esc(fmtDate(session.date, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }))} · ${session.end ? mins(new Date(session.end) - new Date(session.date)) : ''}`}</p>
     ${live ? `<p class="intensity-tip"><span class="tag tag--accent">${esc(INTENSITY[S.settings.intensity]?.name || 'Moderate')}</span> ${esc(INTENSITY[S.settings.intensity]?.tip || '')}</p>` : ''}
     ${!session.entries.length ? '<div class="card empty"><p>No exercises yet. Add one to start logging.</p></div>'
-      : focus ? session.entries.filter((e) => e.slot).map((e) => slotCard(session, e)).join('') + focusCard(session)
+      : focus ? session.entries.filter((e) => e.slot).map((e) => slotCard(session, e)).join('') + queue(session) + focusCard(session)
       : session.entries.map((e, i) => (e.slot ? slotCard(session, e) : exerciseCard(session, e, live, i, session.entries.length))).join('')}
     <button class="btn btn--block" data-a="pick" data-target="session:${session.id}">Add exercise</button>
     ${!session.routineId && session.entries.some((e) => !e.slot) ? `<button class="btn btn--block" data-a="save-as-session" data-s="${session.id}">Save as a session to reuse</button>` : ''}
@@ -1422,6 +1455,7 @@ function viewSettings() {
       <label class="toggle"><input type="checkbox" data-f="set-rir" ${st.rir ? 'checked' : ''} id="set-rir"><span>Log reps left in the tank (RIR) on each set</span></label>
       <span class="muted small">Goals use it: easy sets move you up faster, all-out sets hold.</span>
       <label class="toggle"><input type="checkbox" data-f="set-focus" ${st.focus ? 'checked' : ''} id="set-focus"><span>Focus mode: one exercise and one set at a time</span></label>
+      <label class="toggle"><input type="checkbox" data-f="set-rotate" ${st.rotate ? 'checked' : ''} id="set-rotate"><span>Rotate exercises: after each set, go to one that's ready (other muscles first) while the last one rests</span></label>
       <label class="toggle"><input type="checkbox" data-f="set-howto" ${st.howTo ? 'checked' : ''} id="set-howto"><span>Show photos and steps for each exercise during a workout</span></label>
       <label class="toggle"><input type="checkbox" data-f="set-restalert" ${st.restAlert ? 'checked' : ''} id="set-restalert"><span>Notify me when rest is over and the app is in the background</span></label>
       <span class="muted small">Works on Android and computers. A locked iPhone pauses web apps, so there it alerts when you come back.</span>
@@ -1719,10 +1753,14 @@ document.addEventListener('click', (ev) => {
       s.done = !s.done;
       if (s.done) s.t = Date.now(); else delete s.t;
       save();
-      const ex = exById()[e.exId];
-      if (s.done && S.active?.id === d.s) startRest(ex?.rest || S.settings.rest);
+      const ex = exById()[e.exId], live = S.active?.id === d.s, rest = ex?.rest || S.settings.rest;
+      if (!live) return render();
+      if (!s.done) { delete e.restEnd; save(); return render(); }
+      e.restEnd = Date.now() + rest * 1000; save();
+      if (S.settings.focus && S.settings.rotate) return rotateOn(e);
+      startRest(rest);
       // Focus mode moves on to the next exercise once this one is done.
-      if (s.done && S.settings.focus && S.active?.id === d.s && !e.sets.some((x) => !x.done)) { ui.focusE = null; const nx = S.active.entries.find(isOpen); if (nx) ui.focusE = nx.id; }
+      if (S.settings.focus && !e.sets.some((x) => !x.done)) { ui.focusE = null; const nx = S.active.entries.find(isOpen); if (nx) ui.focusE = nx.id; }
       return render();
     }
     case 'cardio-done': {
@@ -1744,6 +1782,7 @@ document.addEventListener('click', (ev) => {
       save(); return render();
     }
     case 'fx-rir': { const s = entryOf(d)?.sets[d.i]; if (!s) return; const v = Number(d.v); s.rir = s.rir === v ? null : v; save(); return render(); }
+    case 'fx-go': ui.focusE = d.e; return render(true);
     case 'fx-move': { const s = findSession(d.s); if (s) moveFocus(s, Number(d.d)); return render(true); }
     case 'focus-toggle': S.settings.focus = !S.settings.focus; save(); return render(true);
     case 'entry-up': case 'entry-down': {
@@ -1936,6 +1975,7 @@ document.addEventListener('change', async (ev) => {
     case 'set-target': S.settings.target = Math.max(1, Math.round(toNum(t.value) ?? 10)); return save();
     case 'set-rir': S.settings.rir = t.checked; return save();
     case 'set-focus': S.settings.focus = t.checked; return save();
+    case 'set-rotate': S.settings.rotate = t.checked; return save();
     case 'set-howto': S.settings.howTo = t.checked; return save();
     case 'set-restalert': {
       if (!t.checked) { S.settings.restAlert = false; return save(); }

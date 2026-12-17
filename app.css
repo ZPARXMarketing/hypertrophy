@@ -524,3 +524,17 @@ body.is-welcome #app { padding-bottom: 32px; }
 .log-seg + main { padding-top: 12px; }
 .exrow__log { align-self: center; min-width: var(--target-min); }
 .sheet__card.quick { max-height: calc(100dvh - 32px); overflow: auto; }
+
+/* ---------- Rotation queue: every exercise left, its sets and its own rest clock ---------- */
+.q__l { list-style: none; margin: 0; padding: 2px 0 4px; display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x proximity; }
+.q__l li { flex: none; scroll-snap-align: start; }
+.q__i { display: grid; grid-template-columns: 1fr auto; grid-template-areas: 'n st' 's st'; align-items: center; column-gap: 10px; min-width: 150px; max-width: 220px; min-height: 52px; padding: 8px 12px; border-radius: var(--radius-md); border: 2px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+.q__n { grid-area: n; font-weight: 650; font-size: 0.875em; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.q__s { grid-area: s; }
+.q__st { grid-area: st; font-weight: 750; font-size: 0.9375em; color: var(--ink-2); }
+.q__i.is-ready .q__st { color: var(--success); }
+.q__i.is-cur { border-color: var(--accent); }
+.q__i.is-cur .q__st { color: var(--accent); }
+.fx__wait { display: flex; align-items: center; gap: 8px; font-size: 0.9375em; }
+.fx__wait.is-ready { display: none; }
+[data-cvd] .q__i.is-ready .q__st { color: var(--success-cvd); }

@@ -246,3 +246,34 @@ export function undoQuickSet(state, r) {
   if (session.quick && !session.entries.length) { state.sessions = state.sessions.filter((s) => s !== session); return session.id; }
   return null;
 }
+
+// ---------- Rotation: work one exercise while another rests ----------
+// Each exercise keeps its own rest clock (entry.restEnd, ms). After a set, the next pick is an exercise
+// that is ready now, ideally for other muscles, so one group recovers while another works.
+// At most `cap` exercises are on the go at once, so it rotates between a few machines, not the whole gym.
+export const entryOpen = (e) => !e.slot && (e.cardio ? !e.cardio.done : e.sets.some((x) => !x.done));
+const started = (e) => !e.cardio && e.sets.some((x) => x.done) && entryOpen(e);
+
+// Returns { entry, wait } where wait is ms until it is ready (0 = go now), or null when every set is done.
+export function nextUp(entries, { now = Date.now(), lastId = null, prim = () => [], cap = 3 } = {}) {
+  const open = entries.filter(entryOpen);
+  if (!open.length) return null;
+  const last = entries.find((e) => e.id === lastId);
+  const lastP = last ? prim(last) : [];
+  const busy = open.filter(started).length;
+  const pool = open.filter((e) => started(e) || e.id === lastId || busy < cap);
+  const cands = pool.length ? pool : open;
+  const wait = (e) => Math.max(0, (e.restEnd || 0) - now);
+  // Muscles still recovering: the last exercise's most, then any other exercise that is resting.
+  const restingP = open.filter((e) => e.id !== lastId && e.restEnd > now).flatMap(prim);
+  const clash = (e) => (e.id === lastId ? 0 : (prim(e).some((r) => lastP.includes(r)) ? 2 : 0) + (prim(e).some((r) => restingP.includes(r)) ? 1 : 0));
+  const order = (e) => entries.indexOf(e);
+  const ready = cands.filter((e) => !wait(e));
+  if (ready.length) {
+    // Other muscles first, then exercises already under way (finish them), then the one that has waited longest.
+    ready.sort((a, b) => clash(a) - clash(b) || started(b) - started(a) || (a.restEnd || 0) - (b.restEnd || 0) || order(a) - order(b));
+    return { entry: ready[0], wait: 0 };
+  }
+  const soon = [...cands].sort((a, b) => wait(a) - wait(b) || order(a) - order(b))[0];
+  return { entry: soon, wait: wait(soon) };
+}
