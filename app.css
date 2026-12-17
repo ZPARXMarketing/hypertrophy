@@ -296,6 +296,7 @@ select.in { padding-right: 8px; }
 .fig .glow { animation: breathe 3.2s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: 0.55; } }
 .fig .m polygon { fill: var(--c); stroke: var(--b-seam); stroke-width: 0.7; stroke-linejoin: round; transition: fill 0.8s ease, filter 0.2s; }
+.fig--tap { cursor: pointer; touch-action: manipulation; }
 .fig .m[role=button] { cursor: pointer; outline: none; transform-box: fill-box; transform-origin: center; }
 .fig .m[role=button]:hover polygon { filter: brightness(1.25); }
 .fig .m[role=button]:focus-visible polygon { stroke: #fff; stroke-width: 1.4; }

@@ -8,7 +8,7 @@ import {
   REGIONS, REGION, UNTRACKED_BY_DEFAULT, STARTER_LIB, hitsOf, EQUIPMENT, EQUIP_NAME, equipLabel, exercisesFor, MODES, modeOf, modeEquip, migrateEquip,
   workEvents, recovery, isDue, statusOf, heatColor, RAMP_CSS, shortLeft, longLeft, regionSets, EXTRAS,
 } from './body.js';
-import { FIGURE } from './bodymap.js';
+import { FIGURE, nearestRegion } from './bodymap.js';
 import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, rotation, freshest, bonusSets } from './plan.js';
 import { merge, tombstone, api } from './sync.js';
 import { PROVIDERS, DEFAULT_PROVIDER, providerOf, MAX_DESC, candidates, request as aiRequest, replyText, parse as aiParse } from './ai.js';
@@ -460,7 +460,7 @@ function figure(side, { heat, hits, sel, ignite = [], label = '' } = {}) {
     const act = hits ? '' : ` data-a="muscle" data-id="${r}" role="button" tabindex="0" aria-label="${esc(aria)}"`;
     return `<g class="${cls}" style="--c:${c}"${act}>${poly}</g>`;
   }).join('');
-  return `<svg class="fig" viewBox="-4 -3 108 228" role="group" aria-label="${esc(label)}">
+  return `<svg class="fig${hits ? '' : ' fig--tap'}" data-side="${side}" viewBox="-4 -3 108 228" role="group" aria-label="${esc(label)}">
     <defs><filter id="${id}" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="2.4"/></filter></defs>
     <g class="sil">${sil}</g><g class="glow" filter="url(#${id})">${glow}</g>${parts}</svg>`;
 }
@@ -1685,8 +1685,18 @@ function addToTarget(target, exId) {
   save();
 }
 
+// A tap on the body map that misses every muscle (a seam, the outline, a near miss) goes to the nearest one.
+function snapMuscle(ev) {
+  const svg = ev.target.closest?.('svg.fig--tap');
+  const m = svg?.getScreenCTM?.();
+  if (!m) return null;
+  const p = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(m.inverse());
+  const r = nearestRegion(svg.dataset.side, p.x, p.y);
+  return r ? svg.querySelector(`[data-a="muscle"][data-id="${r}"]`) : null;
+}
+
 document.addEventListener('click', (ev) => {
-  const el = ev.target.closest('[data-a]');
+  const el = ev.target.closest('[data-a]') || snapMuscle(ev);
   if (!el) {
     if (ev.target.id === 'sheet') closeSheet();
     return;
