@@ -421,7 +421,7 @@ function loadLib() {
 const libIdOf = (ex) => ex?.lib || STARTER_LIB[ex?.id] || null;
 // What this workout can use: the switch at the top (opens on the default from Settings).
 const equip = () => modeEquip(ui.eq, S.settings.equip);
-const eqName = () => (ui.eq === 'gym' && S.settings.equip?.length ? eqName() : modeOf(ui.eq).name);
+const eqName = () => (ui.eq === 'gym' && S.settings.equip?.length ? equipLabel(S.settings.equip) : modeOf(ui.eq).name);
 function setEq(k) { ui.eq = modeOf(k).id; try { sessionStorage.setItem(EQ_KEY, ui.eq); } catch { /* storage blocked */ } }
 function eqSwitch() {
   return `<div class="eq" role="group" aria-label="Equipment">${MODES.map((m) => `<button class="eq__b ${ui.eq === m.id ? 'is-on' : ''}" data-a="eq" data-k="${m.id}" aria-pressed="${ui.eq === m.id}" title="${m.name}"><svg viewBox="0 0 24 24" aria-hidden="true">${m.icon}</svg><span>${m.label}</span></button>`).join('')}</div>`;
