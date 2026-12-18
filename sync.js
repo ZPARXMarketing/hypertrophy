@@ -5,7 +5,7 @@
 export function merge(local, remote) {
   if (!remote) return local;
   const del = {};
-  for (const k of ['sessions', 'exercises', 'routines', 'body']) {
+  for (const k of ['sessions', 'exercises', 'routines', 'groups', 'body']) {
     del[k] = [...new Set([...(local.deleted?.[k] || []), ...(remote.deleted?.[k] || [])])];
   }
   const join = (k, key = 'id') => {
@@ -21,6 +21,7 @@ export function merge(local, remote) {
     sessions: join('sessions').sort((a, b) => (a.date < b.date ? -1 : 1)),
     exercises: join('exercises'),
     routines: join('routines'),
+    groups: join('groups'),
     body: join('body', 'date').sort((a, b) => (a.date < b.date ? -1 : 1)),
     active: local.active || remote.active || null,
     plan: local.plan || remote.plan || null,

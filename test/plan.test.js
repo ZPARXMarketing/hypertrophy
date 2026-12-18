@@ -74,3 +74,37 @@ test('freshest: offers the coolest other option when the planned one is still re
   assert.deepEqual(freshest(opts, 0, heat), { hot: ['chest'], alt: 1 });
   assert.deepEqual(freshest(opts, 1, heat), { hot: [], alt: null });
 });
+
+test('floor group: floor-only moves that cover the whole body except what needs a pull', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { EXTRAS } = await import('../body.js');
+  const { GROUP } = await import('../plan.js');
+  const lib = Object.fromEntries([...JSON.parse(readFileSync(new URL('../library.json', import.meta.url))), ...EXTRAS].map((x) => [x.id, x]));
+  const g = GROUP['floor-fb3'];
+  assert.equal(g.sessions.length, 3);
+  const hit = new Set();
+  for (const s of g.sessions) for (const it of s.items) {
+    const x = lib[it.ref];
+    assert.ok(x, it.ref);
+    assert.equal(x.e, 'bw', it.ref);
+    for (const r of [...x.p, ...x.s]) hit.add(r);
+  }
+  for (const r of ['chest', 'shoulders', 'triceps', 'abs', 'traps', 'lowerback', 'glutes', 'quads', 'adductors', 'hamstrings', 'calves']) assert.ok(hit.has(r), r);
+});
+
+test('a group schedules as a plan of its sessions, in order, skipping deleted ones', async () => {
+  const { groupPlan } = await import('../plan.js');
+  const routines = [{ id: 'b', name: 'B', items: [{ exId: 'squat', sets: 3 }] }, { id: 'a', name: 'A', items: [{ exId: 'bench', sets: 2 }] }];
+  const p = groupPlan({ id: 'g', name: 'G', routineIds: ['a', 'gone', 'b'] }, routines, { id: 'p', start: '2026-11-09', days: [1, 4], weeks: 4 });
+  assert.deepEqual(p.sessions.map((s) => s.name), ['A', 'B']);
+  assert.deepEqual(p.sessions[0].items, [{ ref: 'bench', sets: 2 }]);
+  assert.equal(p.groupId, 'g');
+  assert.equal(schedule(p, [], '2026-11-09').length, 8);
+});
+
+test('merge joins groups and keeps group deletions', () => {
+  const base = { sessions: [], exercises: [], routines: [], body: [], settings: {}, deleted: {} };
+  const local = { ...base, groups: [{ id: 'g1' }, { id: 'g2' }] }, remote = { ...base, groups: [{ id: 'g3' }] };
+  tombstone(local, 'groups', 'g2');
+  assert.deepEqual(merge(local, remote).groups.map((g) => g.id).sort(), ['g1', 'g3']);
+});
