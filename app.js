@@ -24,13 +24,19 @@ const fresh = () => ({
   active: null,
   plan: null,
   deleted: {},
-  settings: { unit: 'lb', rest: 120, target: 10, rir: true, focus: true, rotate: true, restAlert: false, howTo: true, intensity: 'moderate', equip: null, equipDefault: 'gym', recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
+  settings: { unit: 'lb', rest: 180, restOwn: false, target: 10, rir: true, focus: true, rotate: true, restAlert: false, howTo: true, intensity: 'moderate', equip: null, equipDefault: 'gym', recoveryH: 72, regionH: {}, untracked: [...UNTRACKED_BY_DEFAULT] },
 });
+
+// Rest between sets used to default to 2 minutes; it is 3 now, unless you picked a time yourself.
+function restDefault(st) { if (!st.restOwn && st.rest === 120) st.rest = 180; return st; }
+// One rest time for every exercise (Settings), unless you gave an exercise its own.
+const restFor = (ex) => (ex?.restOwn && ex.rest > 0 ? ex.rest : S.settings.rest);
+const restOpts = (cur) => [...new Set([60, 90, 120, 150, 180, 210, 240, 300, cur])].sort((a, b) => a - b);
 
 function load() {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) { const d = JSON.parse(raw), f = fresh(); return { ...f, ...d, settings: migrateEquip({ ...f.settings, ...d.settings }) }; }
+    if (raw) { const d = JSON.parse(raw), f = fresh(); return { ...f, ...d, settings: restDefault(migrateEquip({ ...f.settings, ...d.settings })) }; }
   } catch { /* storage blocked or corrupt: start clean */ }
   return fresh();
 }
@@ -92,7 +98,7 @@ async function pull() {
 addEventListener('online', () => (acct.dirty ? syncNow() : pull()));
 
 // Fill any fields an older copy of the data lacks.
-function normalise(d) { const f = fresh(); return { ...f, ...d, settings: migrateEquip({ ...f.settings, ...d.settings }) }; }
+function normalise(d) { const f = fresh(); return { ...f, ...d, settings: restDefault(migrateEquip({ ...f.settings, ...d.settings })) }; }
 
 // Signed in: whatever this browser holds (guest data included) is merged into the account.
 async function afterSignIn(email) {
@@ -779,7 +785,7 @@ function quickLog() {
   const res = addQuickSet(S, ex.id, item, { id: uid });
   q.undo = res; q.rir = null;
   save();
-  if (S.active && ex.kind !== 'cardio') startRest(ex.rest || S.settings.rest);
+  if (S.active && ex.kind !== 'cardio') startRest(restFor(ex));
   render(); quickSheet();
 }
 
@@ -1450,7 +1456,7 @@ function viewSettings() {
     <section class="card stack-s"><h2 class="h-sec">Training</h2>
       <div class="field"><span>Weight unit</span><div class="seg" role="group" aria-label="Weight unit">${['lb', 'kg'].map((u) => `<button class="seg__b ${st.unit === u ? 'is-on' : ''}" aria-pressed="${st.unit === u}" data-a="unit" data-u="${u}">${u}</button>`).join('')}</div>
         <span class="muted small">Relabels the app. It doesn’t convert weights already logged.</span></div>
-      <label class="field"><span>Default rest (seconds)</span><input class="in num" inputmode="numeric" data-f="set-rest" value="${st.rest}" id="set-rest"><span class="muted small">Used when an exercise has no rest time of its own.</span></label>
+      <label class="field"><span>Rest between sets</span><select class="in" data-f="set-rest" id="set-rest">${restOpts(st.rest).map((v) => `<option value="${v}" ${v === st.rest ? 'selected' : ''}>${clock(v)} min</option>`).join('')}</select><span class="muted small">The timer starts on its own after each set. Every exercise uses this unless you give one its own time.</span></label>
       <label class="field"><span>Weekly sets per muscle target</span><input class="in num" inputmode="numeric" data-f="set-target" value="${st.target}" id="set-target"></label>
       <label class="toggle"><input type="checkbox" data-f="set-rir" ${st.rir ? 'checked' : ''} id="set-rir"><span>Log reps left in the tank (RIR) on each set</span></label>
       <span class="muted small">Goals use it: easy sets move you up faster, all-out sets hold.</span>
@@ -1477,7 +1483,7 @@ function viewSettings() {
     <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Saved sessions</h2><button class="btn btn--quiet" data-a="new-routine">New session</button></div>
       <ul class="list">${S.routines.map((r) => `<li><button class="card row-btn" data-a="edit-routine" data-id="${r.id}"><span><b>${esc(r.name)}</b><br><span class="muted small">${esc(r.items.map((i) => map[i.exId]?.name).filter(Boolean).join(', '))}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul></section>
     <section class="stack-s"><div class="sec-head"><h2 class="h-sec">Exercises</h2><button class="btn btn--quiet" data-a="edit-ex" data-id="">New exercise</button></div>
-      <ul class="list">${S.exercises.map((e) => `<li><button class="card row-btn" data-a="edit-ex" data-id="${e.id}"><span>${esc(e.name)}<br><span class="muted small">${esc(musclesTxt(e))}${e.kind === 'cardio' ? '' : ` · ${e.repMin}–${e.repMax} reps · +${num(e.inc)} ${unit()} · ${e.rest || st.rest}s rest`}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul></section>
+      <ul class="list">${S.exercises.map((e) => `<li><button class="card row-btn" data-a="edit-ex" data-id="${e.id}"><span>${esc(e.name)}<br><span class="muted small">${esc(musclesTxt(e))}${e.kind === 'cardio' ? '' : ` · ${e.repMin}–${e.repMax} reps · +${num(e.inc)} ${unit()} · ${clock(restFor(e))} rest${e.restOwn ? ' (own)' : ''}`}</span></span><span aria-hidden="true">›</span></button></li>`).join('')}</ul></section>
     <section class="card stack-s"><h2 class="h-sec">Backup</h2>
       <p class="muted small">Your data lives on this device only. Export a backup now and then, and import it on a new phone or after clearing the browser.</p>
       <div class="row"><button class="btn" data-a="export">Export backup</button><label class="btn">Import backup<input type="file" accept="application/json,.json" data-f="import" class="sr" id="import-file"></label></div>
@@ -1527,7 +1533,7 @@ function viewExEdit(id, target) {
     <div class="grid2"><label class="field"><span>Rep range low</span><input class="in num" inputmode="numeric" name="repMin" value="${ex.repMin ?? 8}" id="ex-min"></label>
     <label class="field"><span>Rep range high</span><input class="in num" inputmode="numeric" name="repMax" value="${ex.repMax ?? 12}" id="ex-max"></label>
     <label class="field"><span>Weight jump (${unit()})</span><input class="in num" inputmode="decimal" name="inc" value="${ex.inc ?? 5}" id="ex-inc"></label>
-    <label class="field"><span>Rest (seconds)</span><input class="in num" inputmode="numeric" name="rest" value="${ex.rest || S.settings.rest}" id="ex-rest"></label></div>
+    <label class="field"><span>Rest (seconds)</span><input class="in num" inputmode="numeric" name="rest" value="${restFor(ex)}" id="ex-rest"><span class="muted small">Your default is ${clock(S.settings.rest)}. Change it here only for this exercise.</span></label></div>
     <label class="toggle"><input type="checkbox" name="bw" ${ex.bw ? 'checked' : ''} id="ex-bw"><span>Bodyweight exercise (log added weight; 0 means bodyweight only)</span></label>
     <button class="btn btn--primary">Save</button>
     ${id ? (used ? '<p class="muted small">This exercise has logged history, so it can’t be deleted.</p>' : `<button type="button" class="btn btn--quiet danger" data-a="ex-delete" data-id="${id}">Delete exercise</button>`) : ''}
@@ -1753,7 +1759,7 @@ document.addEventListener('click', (ev) => {
       s.done = !s.done;
       if (s.done) s.t = Date.now(); else delete s.t;
       save();
-      const ex = exById()[e.exId], live = S.active?.id === d.s, rest = ex?.rest || S.settings.rest;
+      const ex = exById()[e.exId], live = S.active?.id === d.s, rest = restFor(ex);
       if (!live) return render();
       if (!s.done) { delete e.restEnd; save(); return render(); }
       e.restEnd = Date.now() + rest * 1000; save();
@@ -1971,7 +1977,7 @@ document.addEventListener('change', async (ev) => {
     }
     case 'c-min': case 'c-dist': case 'c-hr': { const e = entryOf(d); e.cardio[d.f.slice(2)] = toNum(t.value); return save(); }
     case 'note': { const s = findSession(d.s); if (s) { s.note = t.value; save(); } return; }
-    case 'set-rest': S.settings.rest = Math.max(0, Math.round(toNum(t.value) ?? 120)); return save();
+    case 'set-rest': S.settings.rest = Math.max(0, Math.round(toNum(t.value) ?? 180)); S.settings.restOwn = true; return save();
     case 'set-target': S.settings.target = Math.max(1, Math.round(toNum(t.value) ?? 10)); return save();
     case 'set-rir': S.settings.rir = t.checked; return save();
     case 'set-focus': S.settings.focus = t.checked; return save();
@@ -2030,6 +2036,8 @@ document.addEventListener('submit', (ev) => {
     const repMin = Math.max(1, Math.round(toNum(g('repMin')) ?? 8)), repMax = Math.max(repMin, Math.round(toNum(g('repMax')) ?? 12));
     const hits = ui.editHits || { p: [], s: [], t: [] };
     const data = { name: String(g('name')).trim(), kind, muscle: kind === 'cardio' ? 'Cardio' : REGION[hits.p[0]]?.name || 'Other', repMin, repMax, inc: toNum(g('inc')) ?? 5, rest: Math.round(toNum(g('rest')) ?? S.settings.rest), bw: g('bw') === 'on' };
+    // Its own rest time only if it differs from the default (or it already had one).
+    data.restOwn = data.rest > 0 && (data.rest !== S.settings.rest || !!exById()[f.dataset.id]?.restOwn);
     if (kind !== 'cardio') data.hits = hits;
     if (!data.name) return toast('Give the exercise a name.');
     if (kind !== 'cardio' && !hits.p.length) return toast('Pick at least one main muscle.');
