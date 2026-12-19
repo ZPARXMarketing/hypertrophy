@@ -179,9 +179,9 @@ function beep() {
 }
 addEventListener('pointerdown', () => { try { audio ||= new AudioContext(); audio.resume(); } catch { /* no audio */ } }, { once: true });
 
-function startRest(sec) {
+function startRest(sec, name = '', total = sec) {
   if (!S.active || !sec) return;
-  S.active.rest = { end: Date.now() + sec * 1000, total: sec, beeped: false };
+  S.active.rest = { end: Date.now() + sec * 1000, total, beeped: false, name };
   save(); tick();
 }
 
@@ -202,7 +202,7 @@ function tick() {
   bar.hidden = false; document.body.classList.add('has-rest');
   bar.classList.toggle('is-over', left <= 0);
   bar.querySelector('.rest__time').textContent = left > 0 ? clock(left) : 'Go';
-  bar.querySelector('.rest__label').textContent = left > 0 ? 'Rest' : 'Rest over';
+  bar.querySelector('.rest__label').textContent = left > 0 ? (r.name ? `${r.name} rest` : 'Rest') : (r.name ? `${r.name} ready` : 'Rest over');
   bar.querySelector('.rest__fill').style.width = `${Math.max(0, Math.min(100, (left / r.total) * 100))}%`;
 }
 setInterval(tick, 500);
@@ -1349,8 +1349,12 @@ function rotateOn(e) {
   const name = (x) => exById()[x.exId]?.name || 'Next exercise';
   if (!n) { a.rest = null; ui.focusE = null; save(); tick(); return render(true); }
   ui.focusE = n.entry.id;
-  if (n.wait > 0) startRest(n.wait / 1000);
-  else { a.rest = null; save(); tick(); if (n.entry !== e) toast(`Next: ${name(n.entry)}${e.sets.some((x) => !x.done) ? ` while ${name(e)} rests` : ''}.`); }
+  // The rest bar always counts down: the one you're waiting on, else the set you just did.
+  if (n.wait > 0) startRest(n.wait / 1000, name(n.entry), restFor(exById()[n.entry.exId]));
+  else {
+    if (e.sets.some((x) => !x.done)) startRest(restFor(exById()[e.exId]), name(e)); else { a.rest = null; save(); tick(); }
+    if (n.entry !== e) toast(`Next: ${name(n.entry)}${e.sets.some((x) => !x.done) ? ` while ${name(e)} rests` : ''}.`);
+  }
   render(true);
   document.querySelector('.q__i.is-cur')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
