@@ -97,3 +97,13 @@ test('weekly region sets count helpers as half', () => {
   assert.equal(rs.triceps, 2);
   assert.equal(Object.keys(rs).length, REGIONS.length);
 });
+
+test('cooling everything down zeroes heat but keeps "last trained"; later work heats again', () => {
+  const t0 = Date.UTC(2026, 0, 5, 12);
+  const ev = workEvents([session(t0, { exId: 'bench', sets: sets(3) })], null, ex);
+  const st = recovery(ev, { now: t0 + 2 * H, cool: t0 + 1.5 * H });
+  assert.equal(st.chest.heat, 0);
+  assert.equal(st.chest.last, t0 + H, 'still counts as trained');
+  const ev2 = workEvents([session(t0, { exId: 'bench', sets: sets(3) }), session(t0 + 3 * H, { exId: 'bench', sets: sets(3) })], null, ex);
+  assert.equal(recovery(ev2, { now: t0 + 5 * H, cool: t0 + 1.5 * H }).chest.heat > 0.9, true);
+});
