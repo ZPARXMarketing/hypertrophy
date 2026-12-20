@@ -78,3 +78,14 @@ export function removeWorkout(d, w) {
 }
 // Workouts with at least one exercise, in order.
 export const filledWorkouts = (d) => d.workouts.filter((w) => w.items.length);
+
+// A logged workout as a one-workout draft, so it can be reviewed, added to and scheduled.
+// pick(entry) returns { id, exId?, sets } for an entry worth keeping, or null to skip it.
+export function draftFromSession(name, entries, pick) {
+  const items = [];
+  for (const e of entries) {
+    const it = pick(e);
+    if (it && !items.some((x) => x.id === it.id)) items.push({ ...it, sets: clampSets(it.sets) });
+  }
+  return { name, cur: 0, workouts: [{ name: workoutName(0), items }] };
+}

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { filterLib, filterCount, similar, coverRefs, newDraft, toggleItem, inWorkout, draftSize, stepSets, moveItem, addWorkout, removeWorkout, filledWorkouts, NO_FILTER } from '../browse.js';
+import { filterLib, filterCount, similar, coverRefs, newDraft, draftFromSession, toggleItem, inWorkout, draftSize, stepSets, moveItem, addWorkout, removeWorkout, filledWorkouts, NO_FILTER } from '../browse.js';
 import { PLANS } from '../plan.js';
 
 const LIB = JSON.parse(readFileSync(new URL('../library.json', import.meta.url)));
@@ -66,4 +66,11 @@ test('draft: add, toggle off, sets, order, workouts', () => {
   removeWorkout(d, 0);
   assert.deepEqual(d.workouts.map((w) => w.name), ['Workout A', 'Workout B']);
   assert.deepEqual(d.workouts[0].items.map((i) => i.id), ['c']);
+});
+
+test('a logged workout becomes a one-workout draft, skipping empties and repeats', () => {
+  const entries = [{ exId: 'a', n: 3 }, { slot: 'chest' }, { exId: 'b', n: 0 }, { exId: 'a', n: 2 }, { exId: 'gone', n: 3 }];
+  const d = draftFromSession('Push day', entries, (e) => (e.slot || e.exId === 'gone' ? null : { id: e.exId, sets: e.n }));
+  assert.equal(d.name, 'Push day');
+  assert.deepEqual(d.workouts[0].items, [{ id: 'a', sets: 3 }, { id: 'b', sets: 1 }]);
 });

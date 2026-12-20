@@ -11,7 +11,7 @@ import {
 import { FIGURE, nearestRegion } from './bodymap.js';
 import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, bonusSets, GROUPS, GROUP, groupRoutines, groupPlan } from './plan.js';
 import { merge, tombstone, api } from './sync.js';
-import { NO_FILTER, filterLib, filterCount, similar, coverRefs, newDraft, inWorkout, draftSize, toggleItem, clampSets, stepSets, moveItem, removeItem, addWorkout, removeWorkout, filledWorkouts } from './browse.js';
+import { NO_FILTER, filterLib, filterCount, similar, coverRefs, newDraft, inWorkout, draftSize, toggleItem, clampSets, stepSets, moveItem, removeItem, addWorkout, removeWorkout, filledWorkouts, draftFromSession } from './browse.js';
 import { PROVIDERS, DEFAULT_PROVIDER, providerOf, MAX_DESC, candidates, request as aiRequest, replyText, parse as aiParse } from './ai.js';
 
 // ---------- state ----------
@@ -1146,7 +1146,7 @@ function viewReview() {
     <div class="row">${d.workouts.map((x, i) => `<button class="chip chip--btn ${i === d.cur ? 'is-on' : ''}" aria-pressed="${i === d.cur}" data-a="bd-w" data-i="${i}">${esc(x.name)}</button>`).join('')}
       <button class="chip chip--btn" data-a="bd-add-w">+ Add workout</button></div>
     ${w.items.length ? `<ul class="list">${w.items.map((it, i) => { const x = LIB_BY[it.id]; return `<li class="card rev">
-      ${pic(x, 'rev__img')}<b class="rev__n">${esc(x?.n || it.id)}</b>
+      ${pic(x, 'rev__img')}<b class="rev__n">${esc(x?.n || exById()[it.exId]?.name || 'Exercise')}</b>
       <span class="stepper"><button class="btn btn--sq" data-a="bd-sets" data-i="${i}" data-d="-1" aria-label="Fewer sets">−</button><span class="num">${it.sets}</span><button class="btn btn--sq" data-a="bd-sets" data-i="${i}" data-d="1" aria-label="More sets">+</button></span>
       <span class="row-tight">${i > 0 ? `<button class="btn btn--sq" data-a="bd-move" data-i="${i}" data-d="-1" aria-label="Move up">↑</button>` : ''}${i < w.items.length - 1 ? `<button class="btn btn--sq" data-a="bd-move" data-i="${i}" data-d="1" aria-label="Move down">↓</button>` : ''}<button class="btn btn--sq danger" data-a="bd-del" data-i="${i}" aria-label="Remove">✕</button></span></li>`; }).join('')}</ul>`
       : `<div class="card empty"><p>No exercises in ${esc(w.name)} yet.</p></div>`}
@@ -1187,12 +1187,34 @@ function openWhen(src, id, mode = 'schedule') {
   whenSheet();
 }
 
+// A day from your history, loaded into the builder's review: add to it, then start or schedule it.
+async function sessionToPlan(sid) {
+  const s = findSession(sid);
+  if (!s) return;
+  if (!LIB) await loadLib();
+  const map = exById(), generic = ['Workout', 'Quick sets'].includes(s.name);
+  const name = generic ? `${fmtDate(s.date, { month: 'short', day: 'numeric' })} workout` : s.name;
+  const load = () => {
+    ui.bd = draftFromSession(name, s.entries, (e) => {
+      const ex = !e.slot && map[e.exId];
+      if (!ex) return null;
+      const sets = e.cardio ? 1 : Math.max(1, workingSets(e).length || e.sets?.length || 3);
+      const lib = libIdOf(ex);
+      return lib && LIB_BY[lib] ? { id: lib, sets } : { id: `ex:${ex.id}`, exId: ex.id, sets };
+    });
+    ui.stack = [{ tab: 'plan' }, { name: 'plan-review' }]; render(true);
+    toast('Loaded. Add more workouts if you like, then schedule it or start it.');
+  };
+  return ui.bd && draftSize(ui.bd) ? confirmSheet('Replace the plan you were building?', `${ui.bd.name} has ${exCount(draftSize(ui.bd))} that haven't been saved.`, 'Replace', load) : load();
+}
+
 // The plan you built becomes saved workouts, a group, and your plan.
 async function draftToPlan(days, weeks, now) {
   if (!LIB) await loadLib();
   if (!LIB) return toast('Could not load the exercise library. Check your connection and try again.');
   const d = ui.bd, name = d.name.trim() || 'My plan';
-  const made = filledWorkouts(d).map((w) => ({ id: uid(), name: `${name}: ${w.name}`, items: w.items.filter((it) => LIB_BY[it.id]).map((it) => ({ exId: ensureExercise(it.id).id, sets: it.sets })) }));
+  const ws = filledWorkouts(d);
+  const made = ws.map((w) => ({ id: uid(), name: ws.length === 1 ? name : `${name}: ${w.name}`, items: w.items.filter((it) => (it.exId ? exById()[it.exId] : LIB_BY[it.id])).map((it) => ({ exId: it.exId || ensureExercise(it.id).id, sets: it.sets })) }));
   S.routines.push(...made);
   const g = { id: uid(), name, routineIds: made.map((r) => r.id), days: [...days] };
   S.groups.push(g);
@@ -1576,6 +1598,7 @@ function viewWorkout(session, live) {
       : focus ? session.entries.filter((e) => e.slot).map((e) => slotCard(session, e)).join('') + queue(session) + focusCard(session)
       : session.entries.map((e, i) => (e.slot ? slotCard(session, e) : exerciseCard(session, e, live, i, session.entries.length))).join('')}
     <button class="btn btn--block" data-a="pick" data-target="session:${session.id}">Add exercise</button>
+    ${!live && session.entries.some((e) => !e.slot) ? `<button class="btn btn--primary btn--block" data-a="session-plan" data-s="${session.id}">Make it a plan to repeat</button>` : ''}
     ${!session.routineId && session.entries.some((e) => !e.slot) ? `<button class="btn btn--block" data-a="save-as-session" data-s="${session.id}">Save as a session to reuse</button>` : ''}
     <label class="field"><span>Notes</span><textarea class="in" rows="2" data-f="note" data-s="${session.id}" id="note-${session.id}" placeholder="Sleep, energy, anything that hurt">${esc(session.note)}</textarea></label>
     ${live ? '<button class="btn btn--quiet danger" data-a="discard">Discard workout</button>'
@@ -2115,6 +2138,7 @@ document.addEventListener('click', (ev) => {
     case 'add-to': return addLibTo(d.to, d.id || ui.addLib);
     case 'build-browse': ui.build = d.id; return tab('body');
     case 'build-end': { const r = buildR(); ui.build = null; render(); return r && toast(`${r.name} saved. Start it from Today, under Other workouts.`); }
+    case 'session-plan': return sessionToPlan(d.s);
     case 'save-as-session': {
       const s = findSession(d.s);
       if (!s) return;
