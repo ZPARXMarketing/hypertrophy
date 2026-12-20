@@ -173,17 +173,23 @@ export function workEvents(sessions, active, exById, now = Date.now()) {
 
 // Heat per region at `now`: 1 = just worked to red, 0 = recovered. It falls in a straight line,
 // so full heat takes the whole recovery window to clear and a light session clears sooner.
-export function recovery(events, { now = Date.now(), hours = () => 72 } = {}) {
+// `cool`: a time when every muscle was reset to ready (the "cool everything down" button). Work before it
+// still counts as trained, but its heat is gone.
+export function recovery(events, { now = Date.now(), hours = () => 72, cool = 0 } = {}) {
   const st = Object.fromEntries(REGIONS.map((r) => [r.id, { heat: 0, at: 0, last: 0, sessions: 0 }]));
-  for (const ev of events) {
+  let cooled = !cool || cool > now;
+  const coolAll = () => { for (const x of Object.values(st)) { x.heat = 0; x.at = x.at ? cool : 0; } cooled = true; };
+  for (const ev of [...events].sort((a, b) => a.t - b.t)) {
     const x = st[ev.region];
     if (!x || ev.t > now) continue;
+    if (!cooled && ev.t >= cool) coolAll();
     const W = hours(ev.region) * 3600e3;
     x.heat = Math.min(1, Math.max(0, x.heat - (ev.t - x.at) / W) + intensity(ev.sets));
     x.at = ev.t;
     // Only real work counts as "trained": a set's worth or more, not light stabilising.
     if (ev.sets >= 1) { x.last = ev.t; x.sessions++; }
   }
+  if (!cooled) coolAll();
   const out = {};
   for (const r of REGIONS) {
     const x = st[r.id], W = hours(r.id) * 3600e3;

@@ -208,7 +208,7 @@ select.in { padding-right: 8px; }
 
 /* Tab bar */
 .tabs {
-  position: fixed; inset: auto 0 0; z-index: 25; display: grid; grid-template-columns: repeat(5, 1fr);
+  position: fixed; inset: auto 0 0; z-index: 25; display: grid; grid-template-columns: repeat(4, 1fr);
   background: var(--surface); border-top: 2px solid var(--line);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px);
@@ -403,7 +403,12 @@ select.in { padding-right: 8px; }
 .eq__b.is-on { background: var(--accent); color: var(--on-accent); }
 .eq__b svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 main > .eq { align-self: flex-start; }
-@media (max-width: 560px) { .top .eq__b span { display: none; } .top .eq__b { min-width: 48px; padding: 0 8px; } }
+@media (max-width: 560px) { .top .eq__b span { display: none; } .top .eq__b { min-width: 44px; padding: 0 8px; } }
+.top__right { display: inline-flex; align-items: center; gap: 8px; flex: none; margin-left: auto; }
+.top__me { padding: 0; width: var(--target-min); min-width: var(--target-min); }
+.top__me svg { width: 22px; height: 22px; fill: currentColor; }
+.top__me.is-on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+@media (max-width: 420px) { .back__t { display: none; } .top__in { gap: 6px; } .top__title { font-size: 1.3em; } }
 .seg--wrap { flex-wrap: wrap; gap: 6px; border: 0; overflow: visible; }
 .seg--wrap .seg__b, .seg--wrap .seg__b + .seg__b { border: 2px solid var(--line); border-radius: var(--radius-md); padding: 0 12px; }
 .seg--wrap .seg__b.is-on { border-color: var(--accent); }
@@ -541,3 +546,20 @@ body.is-welcome #app { padding-bottom: 32px; }
 .fx__wait { display: flex; align-items: center; gap: 8px; font-size: 0.9375em; }
 .fx__wait.is-ready { display: none; }
 [data-cvd] .q__i.is-ready .q__st { color: var(--success-cvd); }
+
+/* Log: delete a workout right from the list */
+.hist { display: flex; align-items: stretch; gap: 6px; }
+.hist .row-btn { flex: 1; min-width: 0; order: 1; }
+.hist__undo { order: 2; flex: none; color: var(--danger, #b42318); }
+
+/* Train: quick-start picks and the exercise list */
+.picks { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.pick { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; font: inherit; color: var(--ink); cursor: pointer; }
+.pick.is-today { border-color: var(--accent); }
+.pick__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.pick__n { font-size: 1.125em; }
+.pick__go { margin-top: auto; font-weight: 700; color: var(--accent); }
+.chips-scroll { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+.chips-scroll .chip { flex: none; }
+.chip--btn.is-on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.pv { display: flex; flex-direction: column; gap: 12px; margin: 0; }
