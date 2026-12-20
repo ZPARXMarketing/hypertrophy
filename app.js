@@ -11,6 +11,7 @@ import {
 import { FIGURE, nearestRegion } from './bodymap.js';
 import { INTENSITY, setsFor, GOALS, PLANS, PLAN, SPLITS, DEFAULT_DAYS, splitFor, focusOf, schedule, bonusSets, GROUPS, GROUP, groupRoutines, groupPlan } from './plan.js';
 import { merge, tombstone, api } from './sync.js';
+import { NO_FILTER, filterLib, filterCount, similar, coverRefs, newDraft, inWorkout, draftSize, toggleItem, clampSets, stepSets, moveItem, removeItem, addWorkout, removeWorkout, filledWorkouts, draftFromSession } from './browse.js';
 import { PROVIDERS, DEFAULT_PROVIDER, providerOf, MAX_DESC, candidates, request as aiRequest, replyText, parse as aiParse } from './ai.js';
 
 // ---------- state ----------
@@ -168,7 +169,7 @@ function confirmSheet(title, body, yes, onYes, danger = false) {
   el.hidden = false;
   el.querySelector('[data-a=sheet-yes]').focus();
 }
-const closeSheet = () => { document.getElementById('sheet').hidden = true; ui.confirm = null; ui.pv = null; };
+const closeSheet = () => { const el = document.getElementById('sheet'); el.hidden = true; el.className = 'sheet'; ui.confirm = null; ui.when = null; };
 
 let audio;
 function beep() {
@@ -894,32 +895,17 @@ async function startPlanSession(idx) {
   ui.focusE = null; save(); keepAwake(true); tab('today'); swappedToast(n);
 }
 
-function choosePlan(id, days = PLAN[id].days) {
-  const t = PLAN[id];
-  S.plan = { id: uid(), templateId: id, name: t.name, goal: 'muscle', start: todayKey(), weeks: 8, days: [...days], sessions: structuredClone(t.sessions) };
+// A ready-made plan (or the floor-only group) as your plan, from today. `now`: start that workout straight away.
+const TPL = { ...PLAN, ...GROUP };
+function choosePlan(id, days = TPL[id].days, weeks = 8, now = null) {
+  const t = TPL[id];
+  if (!t) return;
+  S.plan = { id: uid(), templateId: id, name: t.name, goal: 'muscle', start: todayKey(), weeks, days: [...days], sessions: structuredClone(t.sessions) };
   if (t.equip === 'none') setEq('none');
-  save(); ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; render(true);
+  save();
+  if (now != null) return startPlanSession(now);
+  ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; render(true);
   toast('Plan set. Your first session is on Train.');
-}
-
-// A closer look at a ready-made plan or group before anything is scheduled. Plans: pick the days, then start.
-function previewSheet() {
-  const pv = ui.pv, t = pv.kind === 'plan' ? PLAN[pv.id] : GROUP[pv.id];
-  if (!t) return closeSheet();
-  const name = (ref) => exById()[ref]?.name || LIB_BY[ref]?.n || refName(ref);
-  const el = document.getElementById('sheet');
-  el.innerHTML = `<div class="sheet__card quick" role="dialog" aria-modal="true" aria-labelledby="pv-t">
-    <div class="sec-head"><h2 id="pv-t" class="h-sec">${esc(t.name)}</h2><button class="btn btn--quiet" data-a="sheet-no">Close</button></div>
-    <p class="muted small">${esc(t.blurb || '')}</p>
-    <ol class="plain pv">${t.sessions.map((x) => `<li class="stack-s"><b>${esc(x.name)}</b>
-      <ul class="plain small">${x.items.map((it) => `<li><span class="num">${setsFor(it.sets, S.settings.intensity)}×</span> ${esc(name(it.ref))}</li>`).join('')}</ul></li>`).join('')}</ol>
-    ${pv.kind === 'plan' ? `<div class="field"><span>Train on</span><div class="seg seg--wrap" role="group" aria-label="Training days">${[1, 2, 3, 4, 5, 6, 0].map((w) => `<button class="seg__b seg__b--day ${pv.days.includes(w) ? 'is-on' : ''}" aria-pressed="${pv.days.includes(w)}" data-a="pv-day" data-w="${w}">${WD[w]}</button>`).join('')}</div>
-      <span class="muted small">${pv.days.length} ${pv.days.length === 1 ? 'day' : 'days'} a week for 8 weeks. Nothing is scheduled until you press Start.</span></div>
-      ${S.plan ? `<p class="small">This replaces ${esc(S.plan.name)}. Your workouts stay in your history.</p>` : ''}
-      <button class="btn btn--primary btn--block" data-a="pv-go" ${pv.days.length ? '' : 'disabled'}>Start this plan</button>`
-    : '<p class="muted small">Adding it saves these workouts to your groups. Nothing is scheduled.</p><button class="btn btn--primary btn--block" data-a="pv-go">Add to my groups</button>'}
-  </div>`;
-  el.hidden = false;
 }
 
 // ---------- Train: 2-4 workouts to start right away, freshest muscles first ----------
@@ -982,23 +968,8 @@ function groupsSection() {
     const rs = groupRoutines(g, S.routines);
     return `<li><button class="card row-btn" data-a="go-group" data-id="${g.id}"><span><b>${esc(g.name)}</b>${S.plan?.groupId === g.id ? ' <span class="chip chip--accent">Scheduled</span>' : ''}<br><span class="muted small">${rs.length} ${rs.length === 1 ? 'workout' : 'workouts'}${rs.length ? ` · ${esc(rs.map((r) => r.name).join(', '))}` : ''}</span></span><span aria-hidden="true">›</span></button></li>`;
   });
-  const ready = GROUPS.filter((t) => !S.groups.some((g) => g.templateId === t.id)).map((t) => `<li class="card stack-s"><span class="plan-opt__head"><b>${esc(t.name)}</b><span class="chip">Ready-made</span></span>
-    <span class="muted small">${esc(t.blurb)}</span><span class="small">${t.sessions.map((x) => esc(x.name)).join(' · ')}</span>
-    <button class="btn" data-a="group-add" data-id="${t.id}">Look closer</button></li>`);
-  return `<section class="stack-s"><div class="sec-head"><h2 class="h-sec">Workout groups</h2><button class="btn btn--quiet" data-a="group-new">New group</button></div>
-    <p class="muted small">Group a few workouts, then schedule the whole group across your week.</p>
-    ${mine.length || ready.length ? `<ul class="list">${[...mine, ...ready].join('')}</ul>` : ''}</section>`;
-}
-
-async function addReadyGroup(id) {
-  const t = GROUP[id], have = S.groups.find((g) => g.templateId === id);
-  if (have) return go({ name: 'group', id: have.id });
-  if (!LIB) await loadLib();
-  if (!LIB) return toast('Could not load the exercise library. Check your connection and try again.');
-  const made = t.sessions.map((x) => ({ id: uid(), name: x.name, items: x.items.map((it) => ({ exId: resolveRef(it.ref)?.id, sets: it.sets })).filter((it) => it.exId) }));
-  const g = { id: uid(), name: t.name, templateId: id, routineIds: made.map((r) => r.id), days: [...t.days] };
-  S.routines.push(...made); S.groups.push(g); save();
-  go({ name: 'group', id: g.id }); toast(`${t.name} added: ${made.length} workouts.`);
+  return `<section class="stack-s"><div class="sec-head"><h2 class="h-sec">Your workout groups</h2><button class="btn btn--quiet" data-a="group-new">New group</button></div>
+    ${mine.length ? `<ul class="list">${mine.join('')}</ul>` : '<p class="muted small">Group a few saved workouts, then schedule the whole group across your week.</p>'}</section>`;
 }
 
 function scheduleGroup(g) {
@@ -1041,62 +1012,252 @@ function viewGroup(id) {
   </main>`;
 }
 
-function viewPlans() {
-  return `${header('Plans', { backBtn: true })}
-  <main class="wrap stack">${plansSections()}</main>`;
+// ---------- Plan tab ----------
+// The list of plans, then one exercise grid: a plan's own exercises, or the whole library when you
+// build your own (browse.js). Filters sit in a pop-up. Use the plan: start now, or schedule it.
+const libOf = (ref) => LIB_BY[ref] || LIB_BY[STARTER_LIB[ref]] || LIB_BY[exById()[ref]?.lib] || null;
+const nameOfRef = (ref) => exById()[ref]?.name || libOf(ref)?.n || refName(ref);
+const tplEquip = (t) => (t.equip === 'gym' ? 'Full gym' : 'No equipment');
+const dayList = (days) => days.slice().sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map((w) => WD[w]).join(' · ');
+const pic = (x, cls) => (x?.img ? `<img class="${cls}" crossorigin="anonymous" loading="lazy" decoding="async" src="${img(x, 0)}" alt="">`
+  : x ? `<span class="${cls} thumb--fig">${figure(['traps', 'lats', 'lowerback', 'glutes', 'hamstrings', 'triceps'].includes(x.p[0]) ? 'back' : 'front', { hits: x })}</span>`
+  : `<span class="${cls}"></span>`);
+const regionsTxt = (ids) => ids.map((r) => REGION[r]?.name).filter(Boolean).join(', ');
+
+function planCard(t) {
+  return `<li><button class="card plan-card" data-a="go-browse-plan" data-id="${t.id}">
+    <span class="mosaic" aria-hidden="true">${coverRefs(t).map((ref) => pic(libOf(ref), 'mosaic__i')).join('')}</span>
+    <span class="plan-card__t"><b>${esc(t.name)}</b><span class="muted small">${t.days.length} days · ${tplEquip(t)} · ${t.sessions.length} workouts</span><span class="small">${esc(t.blurb)}</span></span></button></li>`;
 }
 
-function plansSections() {
-  const gym = ui.eq !== 'none';
-  const card = (t) => `<li><button class="card plan-opt" data-a="plan-choose" data-id="${t.id}">
-      <span class="plan-opt__head"><b>${esc(t.name)}</b><span class="chip">${t.equip === 'none' ? 'No equipment' : 'Full gym'}</span></span>
-      <span class="muted small">${esc(t.blurb)}</span>
-      <span class="small">${t.sessions.map((x) => esc(x.name)).join(' · ')} · ${t.days.map((d) => WD[d]).join(', ')}</span></button></li>`;
-  const order = [...PLANS].sort((a, b) => ((a.equip === 'gym') === gym ? -1 : 1) - ((b.equip === 'gym') === gym ? -1 : 1));
-  return `
-    ${groupsSection()}
-    <section class="card stack-s"><h2 class="h-sec">Or describe it</h2><p class="muted small">Tell the AI coach your goal, days, time and injuries. It builds a plan from exercises your equipment allows.</p>
-      <button class="btn btn--primary" data-a="go-ai">Open AI coach</button></section>
-    <section class="stack-s"><h2 class="h-sec">Ready-made plans: tap one for a closer look</h2><ul class="list">${order.map(card).join('')}</ul></section>
-    <section class="card stack-s"><h2 class="h-sec">Build your own long-term plan</h2>
-      <p class="muted small">Pick a goal, how many days a week and for how long. Each session focuses on muscle groups, and you choose the exercises as you go.</p>
-      <button class="btn btn--primary" data-a="go-plan-build">Build a plan</button></section>
-    ${S.plan ? `<button class="btn btn--quiet danger" data-a="plan-end">End current plan (${esc(S.plan.name)})</button>` : ''}`;
-}
-
-// Plan tab: the current plan up top with one obvious way into its full schedule, then ways to change it.
-function viewPlanTab() {
-  if (!S.plan) return `${header('Plan')}<main class="wrap stack">
-    <section class="card stack-s callout"><h2 class="h-sec">No plan yet</h2><p class="muted small">Pick one below. Your schedule shows up here once you do.</p></section>
-    ${plansSections()}</main>`;
-  const days = schedule(S.plan, planDone(), todayKey()), heat = heatNow();
-  const doneN = days.filter((x) => x.state === 'done').length;
+function currentPlan() {
+  if (!S.plan) return '';
+  const days = schedule(S.plan, planDone(), todayKey());
   const up = days.find((x) => x.state === 'today' || x.state === 'planned');
-  const wk = weekStart(Date.now()), byDate = Object.fromEntries(days.map((x) => [x.date, x]));
-  const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(wk + 'T12:00'); d.setDate(d.getDate() + i); return localDate(d); });
+  const wk = weekStart(Date.now());
   const weekN = Math.max(1, Math.floor((new Date(wk + 'T12:00') - new Date(weekStart(S.plan.start + 'T12:00') + 'T12:00')) / 604800000) + 1);
-  const cell = (date) => {
-    const x = byDate[date], ses = x?.session != null ? S.plan.sessions[x.session] : null;
-    const st = x ? x.state : 'rest', isToday = date === todayKey();
-    return `<span class="wkday is-${st} ${isToday ? 'is-now' : ''}"><b>${WD[new Date(date + 'T12:00').getDay()]}</b><span class="wkday__s">${st === 'done' ? '✓' : st === 'missed' ? '!' : ses ? esc(ses.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 3)) : '·'}</span></span>`;
-  };
   const upSes = up ? S.plan.sessions[up.session] : null;
+  return `<section class="card stack-s cur-plan">
+    <button class="cur-plan__open" data-a="go-schedule"><span><span class="small-caps">Your plan · week ${Math.min(weekN, S.plan.weeks)} of ${S.plan.weeks}</span><br><b>${esc(S.plan.name)}</b>
+      ${upSes ? `<br><span class="muted small">${up.state === 'today' ? 'Today' : `Next · ${esc(fmtDate(up.date + 'T12:00', { weekday: 'long' }))}`}: ${esc(upSes.name)}</span>` : ''}</span><span aria-hidden="true">›</span></button>
+    ${upSes && up.state === 'today' ? `<button class="btn btn--primary btn--block" data-a="plan-start" data-i="${up.session}">Start ${esc(upSes.name)}</button>` : ''}</section>`;
+}
+
+function viewPlanTab() {
+  if (!LIB) loadLib();
+  const gym = ui.eq !== 'none';
+  const order = [...PLANS].sort((a, b) => ((a.equip === 'gym') === gym ? -1 : 1) - ((b.equip === 'gym') === gym ? -1 : 1));
   return `${header('Plan')}
   <main class="wrap stack">
-    <section class="card stack-s hero-card is-today">
-      <span class="small-caps">Your plan · week ${Math.min(weekN, S.plan.weeks)} of ${S.plan.weeks}</span>
-      <h2 class="hero-card__t">${esc(S.plan.name)}</h2>
-      <div class="progress"><span style="width:${Math.round((doneN / Math.max(1, days.length)) * 100)}%"></span></div>
-      <p class="small">${doneN} of ${days.length} sessions done</p>
-      <div class="wkstrip" aria-label="This week">${week.map(cell).join('')}</div>
-      <button class="sched-open" data-a="go-schedule"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2h2v2h6V2h2v2h3v18H4V4h3zM6 9v11h12V9zm2 2h3v3H8z"/></svg>
-        <span><b>Open schedule</b><br><span class="small">Every week, day by day</span></span><span class="sched-open__go" aria-hidden="true">›</span></button>
-      ${upSes ? `<p class="small">${up.state === 'today' ? 'Today' : `Next · ${esc(fmtDate(up.date + 'T12:00', { weekday: 'long' }))}`}: <b>${esc(upSes.name)}</b></p>${regionDots(focusOf(upSes, exOfRef), heat)}
-      <button class="btn btn--primary btn--block" data-a="plan-start" data-i="${up.session}">${up.state === 'today' ? `Start ${esc(upSes.name)}` : 'Start it now anyway'}</button>` : ''}
-    </section>
-    <h2 class="h-sec">Change plan</h2>
-    ${plansSections()}
+    <div class="grid2"><button class="btn btn--primary" data-a="go-build">+ Build your own</button><button class="btn" data-a="go-plan-build">Describe it (AI)</button></div>
+    ${currentPlan()}
+    <section class="stack-s"><h2 class="h-sec">Plans</h2><ul class="list">${[...order, ...GROUPS].map(planCard).join('')}</ul></section>
+    ${groupsSection()}
+    ${S.plan ? `<button class="btn btn--quiet danger" data-a="plan-end">End current plan (${esc(S.plan.name)})</button>` : ''}
   </main>`;
+}
+
+// One exercise in the grid. Building: a + to add it to the workout you're on. Tap the picture for a closer look.
+function tile(x, { sub, add = false } = {}) {
+  if (!x) return '';
+  const on = add && inWorkout(ui.bd, x.id);
+  return `<li class="ptile"><button class="ptile__main" data-a="look" data-id="${esc(x.id)}">${pic(x, 'ptile__img')}
+      <b class="ptile__n">${esc(sub?.name || x.n)}</b><span class="muted small">${esc(sub?.line || `${REGION[x.p[0]]?.name || ''} · ${EQUIP_NAME[x.e]}`)}</span></button>
+    ${add ? `<button class="ptile__add ${on ? 'is-on' : ''}" data-a="b-add" data-id="${esc(x.id)}" aria-pressed="${on}" aria-label="${on ? 'Remove' : 'Add'} ${esc(x.n)} ${on ? 'from' : 'to'} ${esc(ui.bd.workouts[ui.bd.cur].name)}">${on ? '✓' : '+'}</button>` : ''}</li>`;
+}
+
+function viewBrowse(v) {
+  if (!LIB) { loadLib(); return `${header(v.plan ? esc(TPL[v.plan]?.name || 'Plan') : 'Build a plan', { backBtn: true })}<main class="wrap"><p class="muted">Loading exercises…</p></main>`; }
+  return v.plan ? browsePlan(v.plan) : browseBuild();
+}
+
+function browsePlan(id) {
+  const t = TPL[id];
+  if (!t) return viewPlanTab();
+  if (ui.bSes?.id !== id) ui.bSes = { id, i: 0 };
+  const i = Math.min(ui.bSes.i, t.sessions.length - 1), ses = t.sessions[i];
+  return `${header(esc(t.name), { backBtn: true })}
+  <main class="wrap stack-s">
+    <p class="muted small">${dayList(t.days)} · ${tplEquip(t)}</p>
+    <p class="small">${esc(t.blurb)}</p>
+    <div class="seg seg--fill" role="group" aria-label="Workouts">${t.sessions.map((s, k) => `<button class="seg__b ${k === i ? 'is-on' : ''}" aria-pressed="${k === i}" data-a="b-ses" data-i="${k}">${esc(s.name)}</button>`).join('')}</div>
+    <ul class="pgrid">${ses.items.map((it) => tile(libOf(it.ref), { sub: { name: nameOfRef(it.ref), line: `${setsFor(it.sets, S.settings.intensity)} sets · ${regionsTxt(libOf(it.ref)?.p || [])}` } })).join('')}</ul>
+    <div class="tray"><button class="btn btn--primary btn--block btn--big" data-a="when" data-src="tpl" data-id="${t.id}">Use this plan</button></div>
+  </main>`;
+}
+
+// What the filters mean right now: "What I have" follows the equipment switch at the top.
+const bf = () => (ui.bf ||= { ...NO_FILTER, mine: true });
+const bfEffective = () => { const f = bf(); return { ...f, equip: f.mine ? equip() : f.equip }; };
+const LIB_TYPES = () => [...new Set(LIB.map((x) => x.c))].sort();
+const cap1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+function browseGrid() {
+  const all = filterLib(LIB, bfEffective()), n = ui.bN || 24;
+  return `<div id="b-grid" class="stack-s"><p class="muted small">${all.length} ${all.length === 1 ? 'exercise' : 'exercises'}${bf().mine ? ` · ${esc(eqName())}` : ''}</p>
+    ${all.length ? `<ul class="pgrid">${all.slice(0, n).map((x) => tile(x, { add: true })).join('')}</ul>
+    ${all.length > n ? `<button class="btn btn--block" data-a="b-more">Show more (${all.length - n} left)</button>` : ''}`
+    : '<div class="card empty"><p>Nothing matches. Clear a filter or two.</p></div>'}</div>`;
+}
+
+function browseBuild() {
+  const d = (ui.bd ||= newDraft()), f = bf(), w = d.workouts[d.cur];
+  const chips = [
+    ...f.muscles.map((r) => [REGION[r]?.name, 'muscle', r]),
+    ...(f.mine ? [] : [[f.equip ? EQUIP_NAME[f.equip[0]] : 'Any equipment', 'equip', '']]),
+    ...(f.level ? [[LEVEL[f.level], 'level', '']] : []),
+    ...(f.type ? [[cap1(f.type), 'type', '']] : []),
+  ];
+  const n = filterCount(f, f.mine);
+  return `${header('Build a plan', { backBtn: true })}
+  <main class="wrap stack-s">
+    <div class="sec-head"><span class="muted small">Adding to</span><button class="chip chip--btn is-on" data-a="b-wsheet">${esc(w.name)} ▾</button></div>
+    <input class="in" type="search" placeholder="Search ${LIB.length} exercises" aria-label="Search exercises" data-f="b-q" value="${esc(f.q)}" id="b-q">
+    <div class="chips-scroll" role="group" aria-label="Filters"><button class="chip chip--btn ${n ? 'is-on' : ''}" data-a="b-filter">Filters${n ? ` · ${n}` : ''}</button>
+      ${chips.map(([label, k, v]) => `<button class="chip chip--btn" data-a="b-clear" data-k="${k}" data-v="${v}" aria-label="Remove filter ${esc(label)}">${esc(label)} ✕</button>`).join('')}</div>
+    ${browseGrid()}
+    <button class="btn btn--quiet" data-a="go-plan-build">Rather describe it? Ask the AI coach</button>
+    ${draftSize(d) ? `<div class="tray tray--bar"><span class="grow"><b>${esc(w.name)}</b><br><span class="muted small">${exCount(w.items.length)}${d.workouts.length > 1 ? ` · ${exCount(draftSize(d))} in all` : ''}</span></span><button class="btn btn--primary" data-a="go-review">Review ›</button></div>` : ''}
+  </main>`;
+}
+
+function filterPop() {
+  const f = bf(), el = document.getElementById('sheet');
+  const count = filterLib(LIB, bfEffective()).length;
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${String(cur) === String(v) ? 'selected' : ''}>${esc(label)}</option>`;
+  el.className = 'sheet sheet--center';
+  el.innerHTML = `<div class="sheet__card pop" role="dialog" aria-modal="true" aria-labelledby="pop-t">
+    <div class="sec-head"><h2 id="pop-t" class="h-sec">Filter</h2><button class="btn btn--sq" data-a="b-fshow" aria-label="Close">✕</button></div>
+    <span class="small-caps">Muscle</span>
+    <div class="row pop__chips">${REGIONS.map((r) => `<button class="chip chip--btn ${f.muscles.includes(r.id) ? 'is-on' : ''}" aria-pressed="${f.muscles.includes(r.id)}" data-a="b-fm" data-id="${r.id}">${esc(r.name)}</button>`).join('')}</div>
+    <div class="grid2">
+      <label class="field"><span>Equipment</span><select class="in" data-f="b-fe">${opt('mine', 'What I have', f.mine ? 'mine' : f.equip?.[0] || 'any')}${opt('any', 'Any', f.mine ? 'mine' : f.equip?.[0] || 'any')}${EQUIPMENT.map((e) => opt(e.id, e.name, f.mine ? 'mine' : f.equip?.[0] || 'any')).join('')}</select></label>
+      <label class="field"><span>Level</span><select class="in" data-f="b-fl">${[0, 1, 2, 3].map((l) => opt(l, l ? LEVEL[l] : 'Any', f.level)).join('')}</select></label>
+    </div>
+    <label class="field"><span>Type</span><select class="in" data-f="b-ft">${opt('', 'Any', f.type)}${LIB_TYPES().map((c) => opt(c, cap1(c), f.type)).join('')}</select></label>
+    <div class="grid2"><button class="btn" data-a="b-fclear">Clear</button><button class="btn btn--primary" data-a="b-fshow">Show ${count}</button></div>
+  </div>`;
+  el.hidden = false;
+}
+
+function workoutSheet() {
+  const d = ui.bd, el = document.getElementById('sheet');
+  el.innerHTML = `<div class="sheet__card" role="dialog" aria-modal="true" aria-labelledby="ws-t">
+    <h2 id="ws-t" class="h-sec">Add exercises to…</h2>
+    <ul class="list">${d.workouts.map((w, i) => `<li><button class="card row-btn ${i === d.cur ? 'is-today' : ''}" data-a="b-wpick" data-i="${i}"><span><b>${esc(w.name)}</b><br><span class="muted small">${exCount(w.items.length)}</span></span><span aria-hidden="true">${i === d.cur ? '✓' : ''}</span></button></li>`).join('')}</ul>
+    <div class="row-end"><button class="btn" data-a="sheet-no">Cancel</button><button class="btn btn--primary" data-a="b-wnew">New workout</button></div></div>`;
+  el.hidden = false;
+}
+
+// A closer look: the moving picture, what it works, how to do it, and moves like it.
+function viewLook(id, mode) {
+  if (!LIB) { loadLib(); return `${header('Exercise', { backBtn: true })}<main class="wrap"><p class="muted">Loading…</p></main>`; }
+  const x = LIB_BY[id];
+  if (!x) return viewPlanTab();
+  const build = mode === 'build' && ui.bd, on = build && inWorkout(ui.bd, id), sets = ui.lookSets || 3;
+  const alike = similar(LIB, x, bf().mine ? equip() : null);
+  return `${header('Exercise', { backBtn: true })}
+  <main class="wrap stack">
+    ${x.img ? flip(x) : '<div class="card noimg"><p class="muted small">No photos for this one. Follow the steps below.</p></div>'}
+    <div class="stack-s"><h2 class="hero-card__t">${esc(x.n)}</h2>
+      <div class="row">${x.p.map((r) => `<span class="chip chip--accent">${esc(REGION[r]?.name || r)}</span>`).join('')}${x.s.map((r) => `<span class="chip">${esc(REGION[r]?.name || r)}</span>`).join('')}
+        <span class="chip">${esc(EQUIP_NAME[x.e])}</span><span class="chip">${LEVEL[x.l]}</span></div></div>
+    ${x.how?.length ? `<section class="stack-s"><h2 class="h-sec">How to do it</h2><ol class="steps">${x.how.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></section>` : ''}
+    ${alike.length ? `<section class="stack-s"><h2 class="h-sec">Similar</h2><ul class="alike">${alike.map((y) => `<li><button class="alike__b" data-a="look" data-id="${esc(y.id)}">${pic(y, 'alike__img')}<span class="small">${esc(y.n)}</span></button></li>`).join('')}</ul></section>` : ''}
+    ${build ? `<div class="tray tray--bar">${on ? `<span class="grow small">In ${esc(ui.bd.workouts[ui.bd.cur].name)}</span><button class="btn" data-a="b-add" data-id="${esc(id)}">Remove</button>`
+      : `<span class="stepper"><button class="btn btn--sq" data-a="b-lsets" data-d="-1" aria-label="Fewer sets">−</button><b>${sets} sets</b><button class="btn btn--sq" data-a="b-lsets" data-d="1" aria-label="More sets">+</button></span>
+        <button class="btn btn--primary grow" data-a="b-add" data-id="${esc(id)}" data-sets="${sets}">Add to ${esc(ui.bd.workouts[ui.bd.cur].name)}</button>`}</div>` : ''}
+  </main>`;
+}
+
+// Review what you built: name it, order it, set the sets, add workouts. Then start or schedule it.
+function viewReview() {
+  const d = ui.bd;
+  if (!d) return viewPlanTab();
+  const w = d.workouts[d.cur];
+  return `${header('Review', { backBtn: true })}
+  <main class="wrap stack-s">
+    <label class="field"><span>Plan name</span><input class="in" data-f="bd-name" value="${esc(d.name)}" id="bd-name" autocomplete="off"></label>
+    <div class="row">${d.workouts.map((x, i) => `<button class="chip chip--btn ${i === d.cur ? 'is-on' : ''}" aria-pressed="${i === d.cur}" data-a="bd-w" data-i="${i}">${esc(x.name)}</button>`).join('')}
+      <button class="chip chip--btn" data-a="bd-add-w">+ Add workout</button></div>
+    ${w.items.length ? `<ul class="list">${w.items.map((it, i) => { const x = LIB_BY[it.id]; return `<li class="card rev">
+      ${pic(x, 'rev__img')}<b class="rev__n">${esc(x?.n || exById()[it.exId]?.name || 'Exercise')}</b>
+      <span class="stepper"><button class="btn btn--sq" data-a="bd-sets" data-i="${i}" data-d="-1" aria-label="Fewer sets">−</button><span class="num">${it.sets}</span><button class="btn btn--sq" data-a="bd-sets" data-i="${i}" data-d="1" aria-label="More sets">+</button></span>
+      <span class="row-tight">${i > 0 ? `<button class="btn btn--sq" data-a="bd-move" data-i="${i}" data-d="-1" aria-label="Move up">↑</button>` : ''}${i < w.items.length - 1 ? `<button class="btn btn--sq" data-a="bd-move" data-i="${i}" data-d="1" aria-label="Move down">↓</button>` : ''}<button class="btn btn--sq danger" data-a="bd-del" data-i="${i}" aria-label="Remove">✕</button></span></li>`; }).join('')}</ul>`
+      : `<div class="card empty"><p>No exercises in ${esc(w.name)} yet.</p></div>`}
+    <button class="btn btn--block btn--dash" data-a="bd-browse">+ Add exercises</button>
+    ${d.workouts.length > 1 ? `<button class="btn btn--quiet danger" data-a="bd-del-w">Remove ${esc(w.name)}</button>` : ''}
+    <div class="tray grid2"><button class="btn btn--big" data-a="when" data-src="draft" data-m="schedule">Schedule</button><button class="btn btn--primary btn--big" data-a="when" data-src="draft" data-m="now">Do it now</button></div>
+  </main>`;
+}
+
+// Start now, or pick days and how long. Either way it becomes your plan.
+function whenSheet() {
+  const w = ui.when, el = document.getElementById('sheet');
+  const names = w.src === 'tpl' ? TPL[w.id].sessions.map((s) => s.name) : filledWorkouts(ui.bd).map((x) => x.name);
+  const replacing = S.plan ? `<p class="small">This replaces ${esc(S.plan.name)}. Your workouts stay in your history.</p>` : '';
+  el.className = 'sheet';
+  el.innerHTML = `<div class="sheet__card" role="dialog" aria-modal="true" aria-labelledby="when-t">
+    <div class="sec-head"><h2 id="when-t" class="h-sec">When do you want to start?</h2><button class="btn btn--quiet" data-a="sheet-no">Close</button></div>
+    <div class="grid2" role="group" aria-label="When">
+      <button class="when ${w.mode === 'now' ? 'is-on' : ''}" aria-pressed="${w.mode === 'now'}" data-a="when-mode" data-v="now"><b>Now</b><span class="small">Start a workout today</span></button>
+      <button class="when ${w.mode === 'schedule' ? 'is-on' : ''}" aria-pressed="${w.mode === 'schedule'}" data-a="when-mode" data-v="schedule"><b>Schedule</b><span class="small">Pick days and weeks</span></button></div>
+    ${w.mode === 'now' ? `<div class="field"><span>Which workout</span><div class="seg seg--wrap" role="group" aria-label="Workout">${names.map((n, i) => `<button class="seg__b ${w.idx === i ? 'is-on' : ''}" aria-pressed="${w.idx === i}" data-a="when-idx" data-i="${i}">${esc(n)}</button>`).join('')}</div>
+        <span class="muted small">The plan starts today on ${dayList(w.days)}.</span></div>${replacing}
+      <button class="btn btn--primary btn--block btn--big" data-a="when-go">Start ${esc(names[w.idx] || '')}</button>`
+    : `<div class="field"><span>Train on</span><div class="seg seg--wrap" role="group" aria-label="Training days">${[1, 2, 3, 4, 5, 6, 0].map((d) => `<button class="seg__b seg__b--day ${w.days.includes(d) ? 'is-on' : ''}" aria-pressed="${w.days.includes(d)}" data-a="when-day" data-v="${d}">${WD[d]}</button>`).join('')}</div></div>
+      <div class="field"><span>How long</span><div class="seg seg--wrap" role="group" aria-label="Weeks">${[4, 8, 12, 16].map((n) => `<button class="seg__b ${w.weeks === n ? 'is-on' : ''}" aria-pressed="${w.weeks === n}" data-a="when-weeks" data-v="${n}">${n} weeks</button>`).join('')}</div>
+        <span class="muted small">${w.days.length} ${w.days.length === 1 ? 'day' : 'days'} a week for ${w.weeks} weeks.</span></div>${replacing}
+      <button class="btn btn--primary btn--block btn--big" data-a="when-go" ${w.days.length ? '' : 'disabled'}>Schedule plan</button>`}
+  </div>`;
+  el.hidden = false;
+}
+
+function openWhen(src, id, mode = 'schedule') {
+  if (src === 'draft') {
+    const n = filledWorkouts(ui.bd || newDraft()).length;
+    if (!n) return toast('Add an exercise first.');
+    ui.when = { src, mode, days: [...DEFAULT_DAYS[Math.max(2, Math.min(6, n))]], weeks: 8, idx: 0 };
+  } else ui.when = { src, id, mode, days: [...TPL[id].days], weeks: 8, idx: 0 };
+  whenSheet();
+}
+
+// A day from your history, loaded into the builder's review: add to it, then start or schedule it.
+async function sessionToPlan(sid) {
+  const s = findSession(sid);
+  if (!s) return;
+  if (!LIB) await loadLib();
+  const map = exById(), generic = ['Workout', 'Quick sets'].includes(s.name);
+  const name = generic ? `${fmtDate(s.date, { month: 'short', day: 'numeric' })} workout` : s.name;
+  const load = () => {
+    ui.bd = draftFromSession(name, s.entries, (e) => {
+      const ex = !e.slot && map[e.exId];
+      if (!ex) return null;
+      const sets = e.cardio ? 1 : Math.max(1, workingSets(e).length || e.sets?.length || 3);
+      const lib = libIdOf(ex);
+      return lib && LIB_BY[lib] ? { id: lib, sets } : { id: `ex:${ex.id}`, exId: ex.id, sets };
+    });
+    ui.stack = [{ tab: 'plan' }, { name: 'plan-review' }]; render(true);
+    toast('Loaded. Add more workouts if you like, then schedule it or start it.');
+  };
+  return ui.bd && draftSize(ui.bd) ? confirmSheet('Replace the plan you were building?', `${ui.bd.name} has ${exCount(draftSize(ui.bd))} that haven't been saved.`, 'Replace', load) : load();
+}
+
+// The plan you built becomes saved workouts, a group, and your plan.
+async function draftToPlan(days, weeks, now) {
+  if (!LIB) await loadLib();
+  if (!LIB) return toast('Could not load the exercise library. Check your connection and try again.');
+  const d = ui.bd, name = d.name.trim() || 'My plan';
+  const ws = filledWorkouts(d);
+  const made = ws.map((w) => ({ id: uid(), name: ws.length === 1 ? name : `${name}: ${w.name}`, items: w.items.filter((it) => (it.exId ? exById()[it.exId] : LIB_BY[it.id])).map((it) => ({ exId: it.exId || ensureExercise(it.id).id, sets: it.sets })) }));
+  S.routines.push(...made);
+  const g = { id: uid(), name, routineIds: made.map((r) => r.id), days: [...days] };
+  S.groups.push(g);
+  S.plan = groupPlan(g, S.routines, { id: uid(), start: todayKey(), days, weeks });
+  ui.bd = null; save();
+  if (now != null) return startPlanSession(now);
+  ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; render(true);
+  toast(`${name} scheduled. Your first workout is on Train.`);
 }
 
 // Log tab: history and progress behind one switch.
@@ -1112,7 +1273,7 @@ function viewPlanBuild() {
   const seg = (name, opts, cur, attr) => `<div class="seg seg--wrap" role="group" aria-label="${esc(name)}">${opts.map(([v, label]) => `<button class="seg__b ${String(cur) === String(v) ? 'is-on' : ''}" aria-pressed="${String(cur) === String(v)}" data-a="draft" data-k="${attr}" data-v="${v}">${esc(label)}</button>`).join('')}</div>`;
   const split = SPLITS[d.split];
   const heat = heatNow();
-  return `${header('Build a plan', { backBtn: true })}
+  return `${header('AI plan builder', { backBtn: true })}
   <main class="wrap stack">
     <section class="card stack-s"><h2 class="h-sec">1. Your equipment</h2><p class="muted small">Plans only use what you have.</p><div class="row">${eqSwitch()}<button class="btn btn--quiet" data-a="go-equip">Edit list</button></div></section>
     ${aiForm({ label: '2. Tell the AI the plan you want', placeholder: 'Days a week, how long, goal, injuries, what you like…', ideas: PLAN_IDEAS, eq: false })}
@@ -1134,7 +1295,7 @@ function viewPlanBuild() {
 }
 
 function viewSchedule() {
-  if (!S.plan) return viewPlans();
+  if (!S.plan) return viewPlanTab();
   const days = schedule(S.plan, planDone(), todayKey()), heat = heatNow();
   const weeks = {};
   for (const x of days) (weeks[weekStart(x.date + 'T12:00')] ||= []).push(x);
@@ -1467,6 +1628,7 @@ function viewWorkout(session, live) {
       : focus ? session.entries.filter((e) => e.slot).map((e) => slotCard(session, e)).join('') + queue(session) + focusCard(session)
       : session.entries.map((e, i) => (e.slot ? slotCard(session, e) : exerciseCard(session, e, live, i, session.entries.length))).join('')}
     <button class="btn btn--block" data-a="pick" data-target="session:${session.id}">Add exercise</button>
+    ${!live && session.entries.some((e) => !e.slot) ? `<button class="btn btn--primary btn--block" data-a="session-plan" data-s="${session.id}">Make it a plan to repeat</button>` : ''}
     ${!session.routineId && session.entries.some((e) => !e.slot) ? `<button class="btn btn--block" data-a="save-as-session" data-s="${session.id}">Save as a session to reuse</button>` : ''}
     <label class="field"><span>Notes</span><textarea class="in" rows="2" data-f="note" data-s="${session.id}" id="note-${session.id}" placeholder="Sleep, energy, anything that hurt">${esc(session.note)}</textarea></label>
     ${live ? '<button class="btn btn--quiet danger" data-a="discard">Discard workout</button>'
@@ -1853,7 +2015,10 @@ function render(scrollTop = false) {
     : v.name === 'lib' ? viewLib(v.id)
     : v.name === 'equip' ? viewEquip()
     : v.name === 'ai' ? viewAI()
-    : v.name === 'plans' ? viewPlans()
+    : v.name === 'plans' ? viewPlanTab()
+    : v.name === 'browse' ? viewBrowse(v)
+    : v.name === 'look' ? viewLook(v.id, v.mode)
+    : v.name === 'plan-review' ? viewReview()
     : v.name === 'plan-build' ? viewPlanBuild()
     : v.name === 'schedule' ? viewSchedule()
     : v.name === 'welcome' ? viewWelcome()
@@ -2005,6 +2170,7 @@ document.addEventListener('click', (ev) => {
     case 'add-to': return addLibTo(d.to, d.id || ui.addLib);
     case 'build-browse': ui.build = d.id; return tab('body');
     case 'build-end': { const r = buildR(); ui.build = null; render(); return r && toast(`${r.name} saved. Start it from Today, under Other workouts.`); }
+    case 'session-plan': return sessionToPlan(d.s);
     case 'save-as-session': {
       const s = findSession(d.s);
       if (!s) return;
@@ -2027,9 +2193,57 @@ document.addEventListener('click', (ev) => {
     case 'ai-forget': aiCfg.key = ''; saveAi(); render(); return toast('Key removed from this device.');
     case 'go-plan-build': ui.draft = null; return go({ name: 'plan-build' });
     case 'go-schedule': ui.stack = [{ tab: 'plan' }, { name: 'schedule' }]; return render(true);
-    case 'plan-choose': { if (!LIB) loadLib().then(() => ui.pv && previewSheet()); ui.pv = { kind: 'plan', id: d.id, days: [...PLAN[d.id].days] }; return previewSheet(); }
-    case 'pv-day': { const w = Number(d.w), ds = ui.pv.days; ui.pv.days = ds.includes(w) ? ds.filter((x) => x !== w) : [...ds, w]; return previewSheet(); }
-    case 'pv-go': { const pv = ui.pv; closeSheet(); ui.pv = null; return pv.kind === 'plan' ? choosePlan(pv.id, pv.days) : addReadyGroup(pv.id); }
+    case 'go-build': ui.bd ||= newDraft(); ui.bN = 24; if (!LIB) loadLib(); return go({ name: 'browse' });
+    case 'go-browse-plan': ui.bSes = { id: d.id, i: 0 }; if (!LIB) loadLib(); return go({ name: 'browse', plan: d.id });
+    case 'b-ses': ui.bSes.i = Number(d.i); return render();
+    case 'look': { const v = view(), mode = v.name === 'look' ? v.mode : v.plan ? 'plan' : 'build'; ui.lookSets = 3; return go({ name: 'look', id: d.id, mode }); }
+    case 'b-add': {
+      const added = toggleItem(ui.bd ||= newDraft(), d.id, Number(d.sets) || 3);
+      if (added && view().name === 'look') toast(`Added to ${ui.bd.workouts[ui.bd.cur].name}.`);
+      return render();
+    }
+    case 'b-lsets': ui.lookSets = clampSets((ui.lookSets || 3) + Number(d.d)); return render();
+    case 'b-more': ui.bN = (ui.bN || 24) + 48; return render();
+    case 'b-wsheet': return workoutSheet();
+    case 'b-wpick': ui.bd.cur = Number(d.i); closeSheet(); return render();
+    case 'b-wnew': if (!addWorkout(ui.bd)) toast('That is the most workouts a plan can have.'); closeSheet(); return render();
+    case 'b-filter': return filterPop();
+    case 'b-fm': { const f = bf(); f.muscles = f.muscles.includes(d.id) ? f.muscles.filter((x) => x !== d.id) : [...f.muscles, d.id]; ui.bN = 24; return filterPop(); }
+    case 'b-fclear': ui.bf = { ...NO_FILTER, q: bf().q, mine: true }; ui.bN = 24; return filterPop();
+    case 'b-fshow': closeSheet(); return render();
+    case 'b-clear': {
+      const f = bf();
+      if (d.k === 'muscle') f.muscles = f.muscles.filter((x) => x !== d.v);
+      else if (d.k === 'equip') { f.mine = true; f.equip = null; }
+      else if (d.k === 'level') f.level = 0;
+      else if (d.k === 'type') f.type = '';
+      ui.bN = 24; return render();
+    }
+    case 'go-review': return go({ name: 'plan-review' });
+    case 'bd-w': ui.bd.cur = Number(d.i); return render();
+    case 'bd-add-w': if (!addWorkout(ui.bd)) toast('That is the most workouts a plan can have.'); return render();
+    case 'bd-del-w': {
+      const w = ui.bd.workouts[ui.bd.cur], drop = () => { removeWorkout(ui.bd, ui.bd.cur); render(); };
+      return w.items.length ? confirmSheet(`Remove ${w.name}?`, `Its ${exCount(w.items.length)} come out of this plan.`, 'Remove', drop, true) : drop();
+    }
+    case 'bd-sets': stepSets(ui.bd, ui.bd.cur, Number(d.i), Number(d.d)); return render();
+    case 'bd-move': moveItem(ui.bd, ui.bd.cur, Number(d.i), Number(d.d)); return render();
+    case 'bd-del': removeItem(ui.bd, ui.bd.cur, Number(d.i)); return render();
+    case 'bd-browse': ui.stack = [{ tab: 'plan' }, { name: 'browse' }]; return render(true);
+    case 'when': return openWhen(d.src, d.id, d.m || 'schedule');
+    case 'when-mode': ui.when.mode = d.v; return whenSheet();
+    case 'when-idx': ui.when.idx = Number(d.i); return whenSheet();
+    case 'when-day': { const w = ui.when, v = Number(d.v); w.days = w.days.includes(v) ? w.days.filter((x) => x !== v) : [...w.days, v]; return whenSheet(); }
+    case 'when-weeks': ui.when.weeks = Number(d.v); return whenSheet();
+    case 'when-go': {
+      const w = ui.when;
+      if (!w) return;
+      if (!w.days.length) return toast('Pick at least one training day.');
+      if (w.mode === 'now' && S.active) { closeSheet(); tab('today'); return toast('Finish or discard the current workout first.'); }
+      const now = w.mode === 'now' ? w.idx : null;
+      closeSheet();
+      return w.src === 'tpl' ? choosePlan(w.id, w.days, w.weeks, now) : draftToPlan(w.days, w.weeks, now);
+    }
     case 'plan-start': return startPlanSession(Number(d.i));
     case 'plan-end': return confirmSheet('End this plan?', 'Your workouts stay in your history.', 'End plan', () => { S.plan = null; save(); tab('plan'); }, true);
     case 'draft': {
@@ -2105,7 +2319,6 @@ document.addEventListener('click', (ev) => {
         save(); back();
       }, true);
     case 'go-group': return go({ name: 'group', id: d.id });
-    case 'group-add': { if (!LIB) loadLib().then(() => ui.pv && previewSheet()); ui.pv = { kind: 'group', id: d.id }; return previewSheet(); }
     case 'group-new': { const g = { id: uid(), name: `Group ${S.groups.length + 1}`, routineIds: [] }; S.groups.push(g); save(); return go({ name: 'group', id: g.id }); }
     case 'g-add': findGroup(d.id)?.routineIds.push(d.r); save(); return render();
     case 'g-remove': { const g = findGroup(d.id); g.routineIds = g.routineIds.filter((x) => x !== d.r); save(); return render(); }
@@ -2146,6 +2359,14 @@ document.addEventListener('input', (ev) => {
     document.getElementById('ex-list')?.replaceWith(tmp.firstElementChild);
     return;
   }
+  if (d.f === 'b-q') {
+    bf().q = ev.target.value; ui.bN = 24;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = browseGrid();
+    document.getElementById('b-grid')?.replaceWith(tmp.firstElementChild);
+    return;
+  }
+  if (d.f === 'bd-name') { if (ui.bd) ui.bd.name = ev.target.value; return; }
   if (d.f === 'filter') {
     ui.filter = ev.target.value;
     const tmp = document.createElement('div');
@@ -2159,6 +2380,9 @@ const toNum = (v) => { const n = parseFloat(String(v).replace(',', '.')); return
 document.addEventListener('change', async (ev) => {
   const t = ev.target, d = t.dataset;
   switch (d.f) {
+    case 'b-fe': { const f = bf(), v = t.value; f.mine = v === 'mine'; f.equip = v === 'mine' || v === 'any' ? null : [v]; ui.bN = 24; return filterPop(); }
+    case 'b-fl': bf().level = Number(t.value); ui.bN = 24; return filterPop();
+    case 'b-ft': bf().type = t.value; ui.bN = 24; return filterPop();
     case 'w': case 'r': case 'rir': {
       const e = entryOf(d), s = e?.sets[d.i];
       if (!s) return;
