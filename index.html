@@ -30,18 +30,7 @@
 <body>
 <div id="app" aria-live="off"></div>
 
-<div id="rest" class="rest" hidden role="timer" aria-live="polite">
-  <div class="rest__in">
-    <span class="rest__label">Rest</span>
-    <span class="rest__time num">0:00</span>
-    <span class="rest__btns">
-      <button class="btn btn--sq" data-rest="-15" aria-label="15 seconds less">−15</button>
-      <button class="btn btn--sq" data-rest="15" aria-label="15 seconds more">+15</button>
-      <button class="btn" data-rest="skip">Skip</button>
-    </span>
-  </div>
-  <span class="rest__bar"><span class="rest__fill"></span></span>
-</div>
+<div id="rest" class="rest" hidden role="timer" aria-live="polite"></div>
 
 <nav class="tabs" aria-label="Sections">
   <button data-t="body"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a2.2 2.2 0 1 1 0 4.4A2.2 2.2 0 0 1 12 2zM6 7.5h12l-.6 2H14.5l-.5 4.5 1.6 8h-2.2L12 15.8 10.6 22H8.4l1.6-8-.5-4.5H6.6z"/></svg><span class="tabs__label">Body</span></button>
