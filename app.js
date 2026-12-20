@@ -185,15 +185,30 @@ function beep() {
 }
 addEventListener('pointerdown', () => { try { audio ||= new AudioContext(); audio.resume(); } catch { /* no audio */ } }, { once: true });
 
-function startRest(sec, name = '', total = sec) {
-  if (!S.active || !sec) return;
-  S.active.rest = { end: Date.now() + sec * 1000, total, beeped: false, name };
-  save(); tick();
-}
+// Rest timers: every logged set or cardio starts one for that exercise (3:00 by default).
+// Work several exercises and each keeps its own timer; they stack in the bar above the tabs.
+// Kept on this device only, outside the synced state.
+const TKEY = 'hypertrophy.timers';
+let timers = (() => { try { const t = JSON.parse(localStorage.getItem(TKEY)); return Array.isArray(t) ? t : []; } catch { return []; } })();
+const saveTimers = () => { try { localStorage.setItem(TKEY, JSON.stringify(timers)); } catch { /* storage blocked */ } };
 
+function startRest(sec, key, name = '') {
+  if (!(sec > 0)) return;
+  timers = timers.filter((t) => t.key !== key);
+  timers.push({ key, name, end: Date.now() + sec * 1000, total: sec, beeped: false });
+  saveTimers(); tick();
+}
+function stopRest(key) {
+  const n = timers.length;
+  timers = key == null ? [] : timers.filter((t) => t.key !== key);
+  if (timers.length !== n) { saveTimers(); tick(); }
+}
+// A set or cardio was just logged: start that exercise's timer.
+function logged(ex) { if (ex) startRest(restFor(ex), ex.id, ex.name); }
+
+let restKeys = '';
 function tick() {
   const bar = document.getElementById('rest');
-  const r = S.active?.rest;
   document.querySelectorAll('[data-elapsed]').forEach((el) => { el.textContent = clock((Date.now() - new Date(S.active?.date || Date.now())) / 1000); });
   // Each exercise's own rest clock (the queue and the focus card).
   document.querySelectorAll('[data-cd]').forEach((el) => {
@@ -201,25 +216,44 @@ function tick() {
     el.textContent = left > 0 ? clock(left) : 'Ready';
     el.closest('.q__i, .fx__wait')?.classList.toggle('is-ready', left <= 0);
   });
-  if (!r) { bar.hidden = true; document.body.classList.remove('has-rest'); return; }
-  const left = (r.end - Date.now()) / 1000;
-  if (left <= 0 && !r.beeped) { r.beeped = true; save(); beep(); if (document.visibilityState === 'hidden') restNotify(); }
-  if (left < -15) { S.active.rest = null; save(); bar.hidden = true; document.body.classList.remove('has-rest'); return; }
+  const now = Date.now();
+  let changed = false;
+  for (const t of timers) {
+    if (t.end <= now && !t.beeped) { t.beeped = changed = true; beep(); if (document.visibilityState === 'hidden') restNotify(t.name); }
+  }
+  const live = timers.filter((t) => now - t.end < 15000).sort((a, b) => a.end - b.end);
+  if (live.length !== timers.length) changed = true;
+  timers = live;
+  if (changed) saveTimers();
+  if (!timers.length) { bar.hidden = true; bar.replaceChildren(); restKeys = ''; document.body.classList.remove('has-rest'); return; }
+  // Rebuild the rows only when the set of timers changes, so a tap on a button isn't lost mid-press.
+  const keys = timers.map((t) => t.key).join('|');
+  if (keys !== restKeys) {
+    restKeys = keys;
+    bar.innerHTML = timers.map((t) => `<div class="rest__row" data-key="${esc(t.key)}"><div class="rest__in">
+      <span class="rest__label"></span><span class="rest__time num"></span>
+      <span class="rest__btns"><button class="btn btn--sq" data-rest="-15" aria-label="15 seconds less">−15</button><button class="btn btn--sq" data-rest="15" aria-label="15 seconds more">+15</button><button class="btn" data-rest="skip">Skip</button></span>
+      </div><span class="rest__bar"><span class="rest__fill"></span></span></div>`).join('');
+  }
   bar.hidden = false; document.body.classList.add('has-rest');
-  bar.classList.toggle('is-over', left <= 0);
-  bar.querySelector('.rest__time').textContent = left > 0 ? clock(left) : 'Go';
-  bar.querySelector('.rest__label').textContent = left > 0 ? (r.name ? `${r.name} rest` : 'Rest') : (r.name ? `${r.name} ready` : 'Rest over');
-  bar.querySelector('.rest__fill').style.width = `${Math.max(0, Math.min(100, (left / r.total) * 100))}%`;
+  document.body.style.setProperty('--rest-n', timers.length);
+  timers.forEach((t, i) => {
+    const row = bar.children[i], left = (t.end - now) / 1000;
+    row.classList.toggle('is-over', left <= 0);
+    row.querySelector('.rest__time').textContent = left > 0 ? clock(left) : 'Go';
+    row.querySelector('.rest__label').textContent = left > 0 ? (t.name ? `${t.name} rest` : 'Rest') : (t.name ? `${t.name} ready` : 'Rest over');
+    row.querySelector('.rest__fill').style.width = `${Math.max(0, Math.min(100, (left / t.total) * 100))}%`;
+  });
 }
 setInterval(tick, 500);
 
 // Rest over while the app is in the background: a system notification, if allowed.
 // Needs the page to still be running (Android, desktop). A locked iPhone pauses web apps.
-async function restNotify() {
+async function restNotify(name = '') {
   if (!S.settings.restAlert || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
-    await reg?.showNotification('Rest over', { body: 'Time for your next set.', tag: 'rest', renotify: true, vibrate: [200, 100, 200], icon: 'icons/icon-192.png' });
+    await reg?.showNotification(name ? `${name} ready` : 'Rest over', { body: 'Time for your next set.', tag: 'rest', renotify: true, vibrate: [200, 100, 200], icon: 'icons/icon-192.png' });
   } catch { /* notifications unavailable */ }
 }
 async function clearRestNotice() {
@@ -303,7 +337,7 @@ async function startWorkout(routineId) {
   const map = exById(), now = new Date().toISOString();
   const entries = (r?.items || []).filter((i) => map[i.exId]).map((i) => newEntry(map[i.exId], i.sets, now));
   const n = LIB ? fitEquipment(entries, 3, now) : 0;
-  S.active = { id: uid(), name: r?.name || 'Workout', routineId: r?.id || null, date: now, note: '', rest: null, entries };
+  S.active = { id: uid(), name: r?.name || 'Workout', routineId: r?.id || null, date: now, note: '', entries };
   ui.focusE = null; save(); keepAwake(true); tab('today'); swappedToast(n);
 }
 
@@ -324,7 +358,7 @@ function finishWorkout(force) {
   if (!entries.length) return confirmSheet('Nothing logged', 'No sets are checked off, so there is nothing to save. Discard this workout?', 'Discard', discardWorkout, true);
   const done = { ...a, entries, end: new Date().toISOString() };
   delete done.rest;
-  S.sessions.push(done); S.active = null; save(); keepAwake(false); tick();
+  S.sessions.push(done); S.active = null; save(); keepAwake(false); stopRest();
   ui.stack = [{ tab: 'today' }, { name: 'summary', id: done.id }]; render(true);
 }
 
@@ -356,7 +390,7 @@ function addBonus(list) {
   toast(list.length === 1 ? 'Bonus set added.' : `${list.length} bonus sets added.`);
 }
 
-function discardWorkout() { S.active = null; save(); keepAwake(false); tick(); tab('today'); toast('Workout discarded.'); }
+function discardWorkout() { S.active = null; save(); keepAwake(false); stopRest(); tab('today'); toast('Workout discarded.'); }
 
 // ---------- charts ----------
 function niceStep(range) {
@@ -663,7 +697,7 @@ function addLibToWorkout(libId) {
   const ex = ensureExercise(libId);
   if (!S.active) {
     const now = new Date().toISOString();
-    S.active = { id: uid(), name: 'Workout', routineId: null, date: now, note: '', rest: null, entries: [] };
+    S.active = { id: uid(), name: 'Workout', routineId: null, date: now, note: '', entries: [] };
     keepAwake(true);
   }
   S.active.entries.push(newEntry(ex, 3, S.active.date));
@@ -791,13 +825,14 @@ function quickLog() {
   const res = addQuickSet(S, ex.id, item, { id: uid });
   q.undo = res; q.rir = null;
   save();
-  if (S.active && ex.kind !== 'cardio') startRest(restFor(ex));
+  logged(ex);
   render(); quickSheet();
 }
 
 function quickUndo() {
   const q = ui.quick;
   if (!q?.undo) return;
+  stopRest(q.undo.entry?.exId);
   const gone = undoQuickSet(S, q.undo);
   if (gone) tombstone(S, 'sessions', gone);
   q.undo = null; save(); render(); quickSheet();
@@ -856,7 +891,7 @@ async function startPlanSession(idx) {
     const ex = pick && (pick.kind === 'lib' ? ensureExercise(pick.id) : exById()[pick.id]);
     entries.push(ex ? { ...newEntry(ex, INTENSITY[lvl].sets, now), slotOf: r } : { id: uid(), slot: r });
   }
-  S.active = { id: uid(), name: ses.name, routineId: ses.routineId || null, planId: p.id, planIdx: idx, date: now, note: '', rest: null, entries };
+  S.active = { id: uid(), name: ses.name, routineId: ses.routineId || null, planId: p.id, planIdx: idx, date: now, note: '', entries };
   ui.focusE = null; save(); keepAwake(true); tab('today'); swappedToast(n);
 }
 
@@ -1558,14 +1593,9 @@ const primOf = (e) => hitsOf(exById()[e.exId]).p;
 function rotateOn(e) {
   const a = S.active, n = nextUp(a.entries, { lastId: e.id, prim: primOf });
   const name = (x) => exById()[x.exId]?.name || 'Next exercise';
-  if (!n) { a.rest = null; ui.focusE = null; save(); tick(); return render(true); }
+  if (!n) { ui.focusE = null; return render(true); }
   ui.focusE = n.entry.id;
-  // The rest bar always counts down: the one you're waiting on, else the set you just did.
-  if (n.wait > 0) startRest(n.wait / 1000, name(n.entry), restFor(exById()[n.entry.exId]));
-  else {
-    if (e.sets.some((x) => !x.done)) startRest(restFor(exById()[e.exId]), name(e)); else { a.rest = null; save(); tick(); }
-    if (n.entry !== e) toast(`Next: ${name(n.entry)}${e.sets.some((x) => !x.done) ? ` while ${name(e)} rests` : ''}.`);
-  }
+  if (!(n.wait > 0) && n.entry !== e) toast(`Next: ${name(n.entry)}${e.sets.some((x) => !x.done) ? ` while ${name(e)} rests` : ''}.`);
   render(true);
   document.querySelector('.q__i.is-cur')?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
 }
@@ -1896,7 +1926,7 @@ function aiSaveSessions(res) {
 function aiStart(res, i) {
   if (S.active) { tab('today'); return toast('Finish or discard the current workout first.'); }
   const ses = res.sessions[i], now = new Date().toISOString();
-  S.active = { id: uid(), name: ses.name, routineId: null, date: now, note: ses.note || '', rest: null, entries: aiItems(ses).map((x) => newEntry(x.ex, x.sets, now)) };
+  S.active = { id: uid(), name: ses.name, routineId: null, date: now, note: ses.note || '', entries: aiItems(ses).map((x) => newEntry(x.ex, x.sets, now)) };
   ui.focusE = null; save(); keepAwake(true); tab('today'); toast('Workout started. Goals come from your history.');
 }
 function aiPlan(res) {
@@ -2065,10 +2095,10 @@ document.addEventListener('click', (ev) => {
       save();
       const ex = exById()[e.exId], live = S.active?.id === d.s, rest = restFor(ex);
       if (!live) return render();
-      if (!s.done) { delete e.restEnd; save(); return render(); }
+      if (!s.done) { delete e.restEnd; save(); stopRest(e.exId); return render(); }
       e.restEnd = Date.now() + rest * 1000; save();
+      logged(ex);
       if (S.settings.focus && S.settings.rotate) return rotateOn(e);
-      startRest(rest);
       // Focus mode moves on to the next exercise once this one is done.
       if (S.settings.focus && !e.sets.some((x) => !x.done)) { ui.focusE = null; const nx = S.active.entries.find(isOpen); if (nx) ui.focusE = nx.id; }
       return render();
@@ -2077,7 +2107,9 @@ document.addEventListener('click', (ev) => {
       const e = entryOf(d);
       if (!e) return;
       if (!e.cardio.done && !(e.cardio.min > 0)) return toast('Enter minutes first.');
-      e.cardio.done = !e.cardio.done; save(); return render();
+      e.cardio.done = !e.cardio.done; save();
+      if (S.active?.id === d.s) { if (e.cardio.done) logged(exById()[e.exId]); else stopRest(e.exId); }
+      return render();
     }
     case 'set-add': { const e = entryOf(d); const l = e.sets[e.sets.length - 1] || {}; e.sets.push({ w: l.w ?? null, r: l.r ?? null, rir: null, done: false }); save(); return render(); }
     case 'set-remove': { const e = entryOf(d); e.sets.pop(); save(); return render(); }
@@ -2493,12 +2525,12 @@ async function importBackup(file) {
 
 // ---------- boot ----------
 document.getElementById('rest').addEventListener('click', (ev) => {
-  const b = ev.target.closest('[data-rest]');
-  if (!b || !S.active?.rest) return;
+  const b = ev.target.closest('[data-rest]'), t = timers.find((x) => x.key === b?.closest('[data-key]')?.dataset.key);
+  if (!b || !t) return;
   clearRestNotice();
-  if (b.dataset.rest === 'skip') S.active.rest = null;
-  else { S.active.rest.end += Number(b.dataset.rest) * 1000; S.active.rest.total = Math.max(S.active.rest.total, (S.active.rest.end - Date.now()) / 1000); S.active.rest.beeped = false; }
-  save(); tick();
+  if (b.dataset.rest === 'skip') return stopRest(t.key);
+  t.end += Number(b.dataset.rest) * 1000; t.total = Math.max(t.total, (t.end - Date.now()) / 1000); t.beeped = false;
+  saveTimers(); tick();
 });
 document.querySelector('.tabs').addEventListener('click', (ev) => { const b = ev.target.closest('[data-t]'); if (b) tab(b.dataset.t); });
 document.addEventListener('keydown', (ev) => {
